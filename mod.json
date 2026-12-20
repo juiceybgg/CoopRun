@@ -1,0 +1,7 @@
+{
+  "name": "CoopRun",
+  "cls": "UCrSubsystem",
+  "repo": "juiceybgg/CoopRun",
+  "title": "Co-op Speedrun",
+  "about": "Run the campaign together in a lobby: every map split, versus or as one shared team time"
+}

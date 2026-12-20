@@ -1,0 +1,5 @@
+@echo off
+rem Run after a game update (or any time): detects a new game build, adopts the new vanilla cache,
+rem and rebuilds + reinstalls the mod only if it is needed.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\Build.ps1" -Action Auto
+pause
