@@ -1,5 +1,11 @@
 # CoopRun changelog
 
+## 0.3.1 (2026-12-21)
+
+No change in the game. Still an early alpha test.
+
+- Installer: if the record of what is installed goes missing, the installer now recognises every one of my mods in the game file, so it can no longer save an already modded file as the original. It also knows the original file of the current VHOLUME version (Steam build 27527208).
+
 ## 0.3.0 (2026-12-20)
 
 First public release. This is a pre-release, an early alpha test.

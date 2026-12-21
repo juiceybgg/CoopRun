@@ -4,7 +4,7 @@ A host-only mod for VHOLUME that runs the campaign together in a lobby. Every ma
 
 CoopRun is internal: it runs inside the game as a script, the same way the game's own features do. It is not a DLL, an injector or a memory reader, and no program runs next to the game. VHOLUME compiles its own scripts, and the installer has the game compile CoopRun's script files once, adds the result to the game's compiled script file, then removes its own files again. A copy of the original is kept so `RESTORE.cmd` puts it back exactly.
 
-[Download 0.3.0](https://github.com/juiceybgg/CoopRun/releases/download/v0.3.0/CoopRun-0.3.0.zip)
+[Download 0.3.1](https://github.com/juiceybgg/CoopRun/releases/download/v0.3.1/CoopRun-0.3.1.zip)
 
 Windows. [All versions](https://github.com/juiceybgg/CoopRun/releases)
 

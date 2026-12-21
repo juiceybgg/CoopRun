@@ -6,7 +6,7 @@
 // Nothing here marks runs no-submit/TAS: every run submits exactly as it normally does.
 // Keys: F10 menu, F9 board (both rebindable in Settings).
 
-const FString CR_VERSION = "0.3.0";
+const FString CR_VERSION = "0.3.1";
 const int CR_STRIDE = 64;          // split slots per player in the session save (max 64 maps)
 const int CR_MAXMAPS = 32;         // leaderboard rows per player panel
 const int CR_PLAYERS = 8;          // leaderboard panels (2 rows of 4)
