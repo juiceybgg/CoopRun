@@ -62,6 +62,7 @@ if ($latest -and (Compare-Version $latest.Version $mine) -gt 0) {
     Write-Host "This download is out of date: $($latest.Version) is available." -ForegroundColor Yellow
     $a = Ask "[D] download and install $($latest.Version)   [K] keep going with $mine   [Q] quit" 'DKQ'
     if ($a -eq 'D') {
+        try {
         $work = Join-Path $env:TEMP ("$name-$($latest.Version)-" + (Get-Date -Format 'yyyyMMddHHmmss'))
         New-Item -ItemType Directory -Force "$work\new" | Out-Null
         $zip = Join-Path $work $latest.Name
@@ -73,6 +74,11 @@ if ($latest -and (Compare-Version $latest.Version $mine) -gt 0) {
             exit 10
         }
         Expand-Archive -LiteralPath $zip -DestinationPath "$work\new" -Force
+        }
+        catch {
+            Write-Host "The download did not work ($($_.Exception.Message)). Nothing was changed." -ForegroundColor Red
+            exit 10
+        }
         $build = Get-ChildItem "$work\new" -Recurse -Filter Build.ps1 | Where-Object { $_.Directory.Name -eq 'scripts' } | Select-Object -First 1
         if (-not $build) { Write-Host 'The download does not contain an installer. Nothing was changed.' -ForegroundColor Red; exit 10 }
         if ($env:VMOD_TEST_NOINSTALL) { Write-Host "TEST: would run $($build.FullName)"; exit 10 }

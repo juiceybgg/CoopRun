@@ -16,7 +16,7 @@
 
 const FString CR_SET_SLOT = "CoopRunSettings";
 const int CR_SET_VERSION = 1;
-const int CR_SET_ROWS = 9;          // rows on the settings page
+const int CR_SET_ROWS = 8;          // rows on the settings page
 
 // ---- the saved settings ----------------------------------------------------------------------
 UCLASS()
@@ -239,6 +239,15 @@ class UCrSettingsPage : UUserWidget
         return Cfg.Countdown;
     }
 
+    // Changed on the menu itself (TEAM TIME), kept with the settings.
+    void CrToggleSum()
+    {
+        if (Cfg == nullptr)
+            return;
+        Cfg.bSharedSum = !Cfg.bSharedSum;
+        CrSave();
+    }
+
     bool CrSharedSum() { return Cfg != nullptr && Cfg.bSharedSum; }
 
     int CrLobbySize()
@@ -254,7 +263,7 @@ class UCrSettingsPage : UUserWidget
     // The F10 menu footer with the real key names (replaces the hard-coded "F10 close ...").
     FString CrMenuFooter()
     {
-        return CrKeyMenuName() + " close   " + CrKeyBoardName() + " board   Up/Down + F8 select";
+        return CrKeyMenuName() + " close   Up/Down choose   F8 change   " + CrKeyBoardName() + " board";
     }
 
     // The PROBE row asks the menu to toggle the probe (the page does not own it).
@@ -376,19 +385,19 @@ class UCrSettingsPage : UUserWidget
 
     void CrActivate(APlayerController PC)
     {
-        if (Sel >= 0 && Sel <= 1)
+        if (Sel == 4 || Sel == 5)
         {
-            CrStartListen(PC, Sel);
+            CrStartListen(PC, Sel - 4);
             CrRefresh();
             return;
         }
         if (Cfg == nullptr)
             return;
-        if (Sel == 2)
+        if (Sel == 3)
             Cfg.BoardSize = Cfg.BoardSize == 1 ? 0 : 1;
-        else if (Sel == 3)
+        else if (Sel == 2)
             Cfg.bChatStandings = !Cfg.bChatStandings;
-        else if (Sel == 4)
+        else if (Sel == 0)
         {
             // Off / 3 / 5 / 10 (default 5)
             if (Cfg.Countdown == 0)
@@ -400,7 +409,7 @@ class UCrSettingsPage : UUserWidget
             else
                 Cfg.Countdown = 0;
         }
-        else if (Sel == 5)
+        else if (Sel == 1)
         {
             // 8 / 12 / 16 / 24 / 32 (default 8)
             int L = CrLobbySize();
@@ -416,10 +425,8 @@ class UCrSettingsPage : UUserWidget
                 Cfg.LobbySize = 8;
         }
         else if (Sel == 6)
-            Cfg.bSharedSum = !Cfg.bSharedSum;
-        else if (Sel == 7)
             CrDefaults();
-        else if (Sel == 8)
+        else if (Sel == 7)
         {
             CrClose();
             return;
@@ -440,7 +447,6 @@ class UCrSettingsPage : UUserWidget
         Cfg.bChatStandings = true;
         Cfg.Countdown = 5;
         Cfg.LobbySize = 8;
-        Cfg.bSharedSum = false;
         Notice = "Defaults restored";
         NoticeAt = Gameplay::GetRealTimeSeconds() + 3.0;
     }
@@ -554,18 +560,15 @@ class UCrSettingsPage : UUserWidget
         if (!bBuilt)
             return;
         int C = CrCountdown();
-        FString Countdown = C == 0 ? "off" : f"{C} s";
-        CrRow(0, "MENU KEY", CrKeyMenuName(), ListenRow == 0);
-        CrRow(1, "BOARD KEY", CrKeyBoardName(), ListenRow == 1);
-        CrRow(2, "BOARD SIZE", CrBoardSize() == 1 ? "compact" : "large", false);
-        CrRow(3, "CHAT STANDINGS", CrChatStandings() ? "on" : "off", false);
-        CrRow(4, "COUNTDOWN", Countdown, false);
         int L = CrLobbySize();
-        FString Lobby = L == 8 ? "8 players (the game's own)" : f"{L} players";
-        CrRow(5, "LOBBY SIZE", Lobby, false);
-        CrRow(6, "SHARED TIME", CrSharedSum() ? "all players added up" : "longest player time", false);
-        CrRow(7, "RESET TO DEFAULTS", "", false);
-        CrRow(8, "BACK", "", false);
+        CrRow(0, "COUNTDOWN", C == 0 ? "Off" : f"{C} seconds", false);
+        CrRow(1, "LOBBY SIZE", L == 8 ? "8 players (normal)" : f"{L} players", false);
+        CrRow(2, "TIMES IN CHAT", CrChatStandings() ? "After every map" : "Only the winner at the end", false);
+        CrRow(3, "BOARD SIZE", CrBoardSize() == 1 ? "Small" : "Large", false);
+        CrRow(4, "MENU KEY", CrKeyMenuName(), ListenRow == 0);
+        CrRow(5, "BOARD KEY", CrKeyBoardName(), ListenRow == 1);
+        CrRow(6, "RESET SETTINGS", "", false);
+        CrRow(7, "BACK", "", false);
         if (Hover != nullptr)
         {
             Cast<UCanvasPanelSlot>(Hover.Slot).SetPosition(FVector2D(8, 46 + Sel * 26));
@@ -578,8 +581,20 @@ class UCrSettingsPage : UUserWidget
         else if (Notice != "" && Now < NoticeAt)
             Foot = Notice;
         else
-            Foot = CrKeyMenuName() + " back   Up/Down   F8 change";
+            Foot = CrKeyMenuName() + " back   Up/Down choose   F8 change";
         SetLine(Footer, Foot, CrGrey());
+    }
+
+    // The window has another size: back to the middle.
+    void CrPlace()
+    {
+        if (!bBuilt || PanelSlot == nullptr)
+            return;
+        FVector2D VS = WidgetLayout::GetViewportSize();
+        float64 Sc = WidgetLayout::GetViewportScale();
+        if (Sc <= 0.01)
+            Sc = 1.0;
+        PanelSlot.SetPosition(FVector2D((VS.X / Sc - 640.0) * 0.5, (VS.Y / Sc - 290.0) * 0.5));
     }
 
     void CrBuild(APlayerController PC)
@@ -588,8 +603,8 @@ class UCrSettingsPage : UUserWidget
         float64 Sc = WidgetLayout::GetViewportScale();
         if (Sc <= 0.01)
             Sc = 1.0;
-        float64 W = 540.0;
-        float64 H = 320.0;
+        float64 W = 640.0;
+        float64 H = 290.0;
         float64 X = (VS.X / Sc - W) * 0.5;
         float64 Y = (VS.Y / Sc - H) * 0.5;
         Root = Cast<UCanvasPanel>(ConstructWidget(TSubclassOf<UWidget>(UCanvasPanel::StaticClass())));
@@ -626,6 +641,7 @@ class UCrSettingsPage : UUserWidget
 
     FSlateFontInfo CrFindFont()
     {
+        UTextBlock Plain = Cast<UTextBlock>(ConstructWidget(TSubclassOf<UWidget>(UTextBlock::StaticClass())));
         TArray<UUserWidget> Shown;
         Widget::GetAllWidgetsOfClass(Shown, UUserWidget::StaticClass(), true);
         for (int i = 0; i < Shown.Num(); i++)
@@ -637,12 +653,11 @@ class UCrSettingsPage : UUserWidget
             for (int j = 0; j < Inner.Num(); j++)
             {
                 UTextBlock Text = Cast<UTextBlock>(Inner[j]);
-                if (Text != nullptr)
+                if (Text != nullptr && Text.Font.FontObject != Plain.Font.FontObject && !Text.Font.bForceMonospaced)
                     return Text.Font;
             }
         }
-        UTextBlock Fallback = Cast<UTextBlock>(ConstructWidget(TSubclassOf<UWidget>(UTextBlock::StaticClass())));
-        return Fallback.Font;
+        return Plain.Font;
     }
 
     // Rounded corners (the game's own rounded-box brush) with an optional thin outline.

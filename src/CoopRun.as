@@ -6,19 +6,22 @@
 // Nothing here marks runs no-submit/TAS: every run submits exactly as it normally does.
 // Keys: F10 menu, F9 board (both rebindable in Settings).
 
-const FString CR_VERSION = "0.4.0";
+const FString CR_VERSION = "0.5.0";
 const int CR_STRIDE = 64;          // split slots per player in the session save (max 64 maps)
 const int CR_MAXMAPS = 32;         // leaderboard rows per player panel
 const int CR_PLAYERS = 8;          // leaderboard panels (2 rows of 4)
 const int CR_BIGMAX = 32;          // rows on the one-list board used with more than CR_PLAYERS players
 const int CR_TCOLW = 9;            // SHARED board: width of one time column in characters
-const int CR_MENU_ROWS = 9;        // selectable rows in the F10 menu (separators are not rows)
+const int CR_MENU_ROWS = 7;        // selectable rows in the F10 menu (separators are not rows)
 const float64 CR_WAITMAX = 60.0;   // seconds a map start waits for players who are not there yet
 const int CR_PROBE_MAX = 3000;     // probe log lines kept
-const float64 CR_POP = 1.5;        // seconds between chat lines
+const float64 CR_POP = 2.1;        // seconds between chat lines (the game lets a player send one every 2 s)
+const int CR_CHAT_LEN = 100;         // a longer message is split: the speech bubble has little room
 const int CR_F_LATE = 1;           // flags in the session save
 const int CR_F_DNF = 2;
-const int CR_SAVE_VERSION = 1;     // UCrSession shape version: a save from another shape is dropped on load
+const int CR_TEAMS_MAX = 4;
+const int CR_TP_LIST = 12;         // players shown at once on the teams page
+const int CR_SAVE_VERSION = 2;     // UCrSession shape version: a save from another shape is dropped on load
 
 FLinearColor CrWhite() { return FLinearColor(0.92, 0.92, 0.92, 1); }
 FLinearColor CrGrey() { return FLinearColor(0.55, 0.55, 0.58, 1); }
@@ -27,6 +30,16 @@ FLinearColor CrGold() { return FLinearColor(1.0, 0.78, 0.2, 1); }
 FLinearColor CrAccent() { return FLinearColor(0.45, 0.80, 0.85, 1); }
 FLinearColor CrGreen() { return FLinearColor(0.35, 1.0, 0.45, 1); }
 FLinearColor CrRed() { return FLinearColor(1.0, 0.35, 0.35, 1); }
+
+// TEAMS: one colour per team (1..4).
+FLinearColor CrTeamCol(int T)
+{
+    if (T == 1) return FLinearColor(0.40, 0.72, 1.0, 1);
+    if (T == 2) return FLinearColor(1.0, 0.60, 0.25, 1);
+    if (T == 3) return FLinearColor(0.50, 0.90, 0.50, 1);
+    if (T == 4) return FLinearColor(0.85, 0.60, 1.0, 1);
+    return CrGrey();
+}
 
 // ---- map lists ---------------------------------------------------------------------------------
 // Main campaign order, racetrack first and credits last (the 32 campaign maps in the game's order;
@@ -291,6 +304,36 @@ FString CrI(int V)
     return f"{V}";
 }
 
+// Chat text plus its headline for the speech bubble next to the host's name (about 30 characters fit there).
+// Kept together as "line<tab>headline", one per line.
+FString CrSay(FString Text, FString Bubble)
+{
+    TArray<FString> Lines;
+    Text.ParseIntoArray(Lines, "\n", true);
+    FString Out = "";
+    for (int i = 0; i < Lines.Num(); i++)
+        Out += (i > 0 ? "\n" : "") + Lines[i] + "\t" + Bubble;
+    return Out;
+}
+
+// "Head | part | part", cut into lines of at most CR_CHAT_LEN characters (one chat message per line).
+FString CrWrap(FString Head, TArray<FString> Parts)
+{
+    FString Out = "";
+    FString L = Head;
+    for (int i = 0; i < Parts.Num(); i++)
+    {
+        if (L.Len() > 0 && L.Len() + 3 + Parts[i].Len() > CR_CHAT_LEN)
+        {
+            Out += L + "\n";
+            L = Parts[i];
+        }
+        else
+            L += (L.Len() > 0 ? " | " : "") + Parts[i];
+    }
+    return Out + L;
+}
+
 // A bool as 1/0 (a literal ternary inside a concatenation is not worth the risk).
 FString CrB(bool V)
 {
@@ -349,7 +392,7 @@ class UCrSession : USaveGame
     UPROPERTY()
     int Timing = 0;                 // 0 = SPEEDRUN (reset/pause rules), 1 = LEVEL TIMES (the game's own number)
     UPROPERTY()
-    int Mode = 0;                   // 0 = VS (every player races), 1 = SHARED (one team)
+    int Mode = 0;                   // 0 = VS (every player races), 1 = SHARED (one team), 2 = TEAMS
     UPROPERTY()
     int Pool = 0;                   // 0 main, 1 B-sides
     UPROPERTY()
@@ -375,6 +418,14 @@ class UCrSession : USaveGame
     UPROPERTY()
     TArray<int> Splits;             // flat, see above
     UPROPERTY()
+    TArray<int> Team;               // TEAMS: the player's team, 1..4 (0 = in no team, does not count)
+    UPROPERTY()
+    TArray<int> TeamFrom;           // TEAMS: first map index that counts for the player's team
+    UPROPERTY()
+    int NumTeams = 2;
+    UPROPERTY()
+    int TeamSize = 0;               // TEAMS: players every team is counted with (a shorter team gets the lobby average)
+    UPROPERTY()
     int Map = -1;                   // current map index (-1 = no run map loaded)
     UPROPERTY()
     FString CurMap;
@@ -382,6 +433,30 @@ class UCrSession : USaveGame
     TArray<FString> Chat;            // chat lines still to send (the queue dies with the world, this does not)
     UPROPERTY()
     FString PendingLine;            // standings line to send when the next map starts
+}
+
+// TEAMS: what the host set and who picked what, before a run. Its own slot, because a run makes a new session.
+UCLASS()
+class UCrTeams : USaveGame
+{
+    UPROPERTY()
+    int Num = 2;                    // teams, 2..4
+    UPROPERTY()
+    int Size = 0;                   // players per team: 0 = no limit, or 2..4
+    UPROPERTY()
+    TArray<FString> Ids;
+    UPROPERTY()
+    TArray<int> Team;
+    UPROPERTY()
+    FString Shown;                  // the line-up chat has already shown
+    UPROPERTY()
+    bool bNews = false;             // picks changed since then
+    UPROPERTY()
+    int MenuMode = -1;              // the menu's own choices, -1 = never set (then the last run's)
+    UPROPERTY()
+    int MenuTimer = 0;
+    UPROPERTY()
+    int MenuMaps = 0;
 }
 
 // Probe log (F4): raw per-player transitions, for testing checkpoint vs full restart.
@@ -441,6 +516,7 @@ class UCrPanel : UUserWidget
     TArray<UTextBlock> Rows;
     UTextBlock Footer;
     FSlateFontInfo BaseFont;
+    bool bGameFont = false;         // the menus: the game's own wide letters. The boards: the narrow default, the same on every map
     bool bBuilt = false;
     TArray<UTextBlock> Cells;       // SHARED board: one text block per table cell (real columns)
     int GridCols = 0;
@@ -498,6 +574,9 @@ class UCrPanel : UUserWidget
 
     FSlateFontInfo FindGameFont()
     {
+        UTextBlock Plain = Cast<UTextBlock>(ConstructWidget(TSubclassOf<UWidget>(UTextBlock::StaticClass())));
+        if (!bGameFont)
+            return Plain.Font;
         TArray<UUserWidget> Shown;
         Widget::GetAllWidgetsOfClass(Shown, UUserWidget::StaticClass(), true);
         for (int i = 0; i < Shown.Num(); i++)
@@ -509,12 +588,11 @@ class UCrPanel : UUserWidget
             for (int j = 0; j < Inner.Num(); j++)
             {
                 UTextBlock Text = Cast<UTextBlock>(Inner[j]);
-                if (Text != nullptr)
+                if (Text != nullptr && Text.Font.FontObject != Plain.Font.FontObject && !Text.Font.bForceMonospaced)
                     return Text.Font;
             }
         }
-        UTextBlock Fallback = Cast<UTextBlock>(ConstructWidget(TSubclassOf<UWidget>(UTextBlock::StaticClass())));
-        return Fallback.Font;
+        return Plain.Font;
     }
 
     // Rounded corners (the game's own rounded-box brush) with an optional thin outline.
@@ -612,7 +690,15 @@ class UCrSubsystem : UScriptWorldSubsystem
     float64 GoCheckAt = 0;          // host: when to check that every player is running after GO
     int ChatSeen = -1;
     int MenuSel = 0;
+    UTextBlock MHint;
+    FVector2D MenuView;             // window size the menu was placed for
+    bool bStopArmed = false;        // STOP RUN pressed once
+    float64 StopArmedAt = 0;
+    float64 RunEndedAt = -10;       // START RUN waits a moment after this, a press meant for STOP must not start one
     TArray<FString> ChatQ;
+    TArray<FString> Sent;           // the last lines this mod said as the host
+    FString MenuNote = "";          // a short message on the menu
+    float64 MenuNoteAt = 0;
     TArray<FString> ProbeQ;
     bool bProbeDirty = false;
 
@@ -636,6 +722,7 @@ class UCrSubsystem : UScriptWorldSubsystem
     int TeamBarVis = 0;             // map rows shown at once (the scroll window)
     int TeamBarColW = 9;            // characters per player column (min 9 = a time, max 12, grows with the longest name)
     int TeamBarLabW = 12;           // width of the map name column, in characters
+    FVector2D BoardView;            // window size the board was placed for (rebuild when it changes)
     int BoardPanelSize = -1;        // board geometry built for this size setting (rebuild when it changes)
     int LobbyApplied = -1;          // lobby size set on this map (-1 = not yet)
     int BoardPanelMode = -1;        // ... and for this mode (the team line shifts the panels down)
@@ -707,12 +794,21 @@ class UCrSubsystem : UScriptWorldSubsystem
             return;                     // never dereference a failed load below
         EnsureSettingsPage();           // key names etc. before Poll reads them (retried in Poll if no controller yet)
         TimingSel = S.Timing;
+        MapsSel = RunMaps();
         ModeSel = S.Mode;
+        TmLoad();
+        if (!S.bActive && Tm != nullptr && Tm.MenuMode >= 0)
+        {
+            ModeSel = Tm.MenuMode;
+            TimingSel = Tm.MenuTimer;
+            MapsSel = Tm.MenuMaps;
+        }
         // A save from an older mod version has a different shape: drop it instead of reading past the end.
         bool bShapeOk = S.Version == CR_SAVE_VERSION &&
             S.Names.Num() == S.Ids.Num() && S.Flags.Num() == S.Ids.Num() &&
             S.JoinMap.Num() == S.Ids.Num() && S.Locked.Num() == S.Ids.Num() &&
             S.Carry.Num() == S.Ids.Num() && S.Banked.Num() == S.Ids.Num() &&
+            S.Team.Num() == S.Ids.Num() && S.TeamFrom.Num() == S.Ids.Num() &&
             S.MapDone.Num() == S.Order.Num();
         if (S.bActive && !bShapeOk)
         {
@@ -738,6 +834,13 @@ class UCrSubsystem : UScriptWorldSubsystem
         if (Level.Contains("MainMenu"))
         {
             // back at the menu: any run is over (a stale save must not come back on another map)
+            if (Tm != nullptr && Tm.Ids.Num() > 0)
+            {
+                Tm.Ids.Empty();             // another lobby, other teams
+                Tm.Team.Empty();
+                Tm.Shown = "";
+                TmSave();
+            }
             if (S.bActive || S.Chat.Num() > 0)
             {
                 S.bActive = false;
@@ -944,6 +1047,7 @@ class UCrSubsystem : UScriptWorldSubsystem
         {
             bool bCfgOpen = SettingsPage.CrIsOpen();
             bool bListen = SettingsPage.CrListening();
+            bool bWasTeams = bTeamsOpen;
             // a rebind switches the key under the edge state: start that key fresh, so the press
             // that set it is not read as a second press (which would close the settings page)
             FString MenuName = SettingsPage.CrKeyMenuName();
@@ -955,7 +1059,12 @@ class UCrSubsystem : UScriptWorldSubsystem
             // always read the edges, so a key pressed while the page was open never fires later
             bool bMenuE = KeyEdge(PC, SettingsPage.CrKeyMenu(), bKeyF10);
             bool bBoardE = KeyEdge(PC, SettingsPage.CrKeyBoard(), bKeyF9);
-            if (bCfgOpen)
+            if (bWasTeams)
+            {
+                if (bMenuE)                  // menu key = back from the teams page
+                    TpClose();
+            }
+            else if (bCfgOpen)
             {
                 if (bMenuE && !bListen)      // menu key = back from the settings page
                     SettingsPage.CrClose();
@@ -981,6 +1090,7 @@ class UCrSubsystem : UScriptWorldSubsystem
         if (Lv != Level)
             HandleLevelChange();
         ChatTick(Gs);
+        TmLineupTick(Gs, Now);
         if (S != nullptr && S.bActive)
         {
             PollLapFinish(Gs);
@@ -1001,7 +1111,7 @@ class UCrSubsystem : UScriptWorldSubsystem
             if (!CrMapIs(OpenWaitMap, Level))
             {
                 if (bOpenChat)
-                    QueueChat("Could not load " + CrShort(OpenWaitMap) + " - press STOP or start another run");
+                    TellHost("Could not load " + CrShort(OpenWaitMap) + ". Stop the run and start it again.", "Map did not load, see chat");
                 else
                     CrLog("MAP CALL did not load " + CrShort(OpenWaitMap) + " (no level change in 10 s)");
             }
@@ -1093,6 +1203,7 @@ class UCrSubsystem : UScriptWorldSubsystem
             S.CurMap = S.Order[Found];
             for (int r = 0; r < S.Banked.Num(); r++)
                 S.Banked[r] = 0;
+            TmEnterMap();
         }
         Runners.Empty();
         MapEnteredAt = Now;
@@ -1215,6 +1326,7 @@ class UCrSubsystem : UScriptWorldSubsystem
         S.CurMap = S.Order[Slot];
         for (int r = 0; r < S.Banked.Num(); r++)
             S.Banked[r] = 0;
+        TmEnterMap();
         Runners.Empty();
         MapEnteredAt = Now;
         AutoTeamBoard();            // SHARED: the one team board at the start of the map
@@ -1339,7 +1451,8 @@ class UCrSubsystem : UScriptWorldSubsystem
             // A finished lap, for players other than the host: the 10 Hz sync often misses the short
             // finished window, but the session-best time it carries is set to the lap time at the finish.
             bool bLapDone = R.bSawFinished || (D.bHasSessionBestTime && R.PrevTime > 3.0
-                && Math::Abs(D.SessionBestTime.GetTotalSeconds() - R.PrevTime) < 2.0);
+                && R.PrevTime > D.SessionBestTime.GetTotalSeconds() - 0.15     // shorter than the best = not a finished lap
+                && R.PrevTime < D.SessionBestTime.GetTotalSeconds() + 2.0);
             if (bDrop && IsLapMap() && T <= 1.0 && bLapDone)
             {
                 // The finished lap: never wipe the run and never bank here (the finished lap's
@@ -1349,8 +1462,14 @@ class UCrSubsystem : UScriptWorldSubsystem
                 if (R.Attempt > 3.0 && R.Row >= 0)
                 {
                     int Bank = R.Row < S.Banked.Num() ? S.Banked[R.Row] : 0;
-                    CrLog("LAP DROP SPLIT " + R.Name + " row " + CrI(R.Row) + " attempt " + CrNum(R.Attempt) + " bank " + CrI(Bank));
-                    RecordSplit(R.Row, S.Map, Bank + CrMs(R.Attempt));
+                    // The last sample is up to 0.1 s before the line (#157). The session best is the exact lap when
+                    // this lap set it: only then it sits just above the last sample.
+                    float64 Lap = R.Attempt;
+                    float64 Best = D.bHasSessionBestTime ? D.SessionBestTime.GetTotalSeconds() : 0.0;
+                    if (Best >= Lap - 0.02 && Best <= Lap + 0.5)
+                        Lap = Best;
+                    CrLog("LAP DROP SPLIT " + R.Name + " row " + CrI(R.Row) + " attempt " + CrNum(R.Attempt) + " best " + CrNum(Best) + " use " + CrNum(Lap) + " bank " + CrI(Bank));
+                    RecordSplit(R.Row, S.Map, Bank + CrMs(Lap));
                 }
                 CrLog("LAP CLOCK RESET " + R.Name + " prev " + CrNum(R.PrevTime) + " now " + CrNum(T) + " attempt " + CrNum(R.Attempt));
                 R.Attempt = 0;
@@ -1476,6 +1595,10 @@ class UCrSubsystem : UScriptWorldSubsystem
             S.Carry.Add(0);
         while (S.Banked.Num() <= Row)
             S.Banked.Add(0);
+        while (S.Team.Num() <= Row)
+            S.Team.Add(0);
+        while (S.TeamFrom.Num() <= Row)
+            S.TeamFrom.Add(0);
     }
 
     int EnsureRow(int64 Id, FString Nm)
@@ -1671,6 +1794,1234 @@ class UCrSubsystem : UScriptWorldSubsystem
         return T;
     }
 
+    // ---- TEAMS ----------------------------------------------------------------------------------
+    // Rules (CoopRun\TEAMS-PLAN.md). TEAM TIME = ADDED UP: every team is counted with TeamSize players on every map; a
+    // missing one (left, never there, joined later) gets the average time of everyone who finished the map. LONGEST:
+    // the slowest of the team's own players, nothing is filled in. A time with an average in it is marked with *.
+    UCrTeams Tm;
+    int TmRev = 0;                  // goes up whenever a team time can change
+    int TmRevSeen = -1;
+    int TmMapSeen = -9;
+    bool bTmSumSeen = false;
+    int TmForce = -1;               // count this map although it is still the current one (manual: leaving it)
+    TArray<int> TmVal;              // team * CR_STRIDE + map
+    TArray<int> TmEst;
+    TArray<int> TmTot;
+    TArray<int> TmTotEst;
+    int TmMapsIn = 0;               // maps in the totals
+    float64 LineupAt = 0;
+    FString LineupKey = "";
+
+    void TmLoad()
+    {
+        Tm = Cast<UCrTeams>(Gameplay::LoadGameFromSlot("CoopRunTeams", 0));
+        if (Tm == nullptr)
+            Tm = Cast<UCrTeams>(Gameplay::CreateSaveGameObject(TSubclassOf<USaveGame>(UCrTeams::StaticClass())));
+        if (Tm == nullptr)
+            return;
+        if (Tm.Num < 2 || Tm.Num > CR_TEAMS_MAX)
+            Tm.Num = 2;
+        if (Tm.Size != 0 && (Tm.Size < 2 || Tm.Size > 4))
+            Tm.Size = 0;
+        while (Tm.Team.Num() < Tm.Ids.Num())
+            Tm.Team.Add(0);
+    }
+
+    void TmSave()
+    {
+        if (Tm != nullptr)
+            Gameplay::SaveGameToSlot(Tm, "CoopRunTeams", 0);
+    }
+
+    // ---- before the run: who picked what
+    int TmPickOf(int64 Id)
+    {
+        if (Tm == nullptr)
+            return 0;
+        FString Key = f"{Id}";
+        for (int i = 0; i < Tm.Ids.Num(); i++)
+        {
+            if (Tm.Ids[i] == Key)
+                return Tm.Team[i] <= Tm.Num ? Tm.Team[i] : 0;
+        }
+        return 0;
+    }
+
+    void TmSetPick(int64 Id, int T)
+    {
+        if (Tm == nullptr)
+            return;
+        FString Key = f"{Id}";
+        int At = -1;
+        for (int i = 0; i < Tm.Ids.Num(); i++)
+        {
+            if (Tm.Ids[i] == Key)
+                At = i;
+        }
+        if (At < 0)
+        {
+            Tm.Ids.Add(Key);
+            Tm.Team.Add(0);
+            At = Tm.Ids.Num() - 1;
+        }
+        if (Tm.Team[At] != T)
+            Tm.bNews = true;
+        Tm.Team[At] = T;
+        TmSave();
+        CrLog("TEAMS pick " + Key + " team " + CrI(T));
+    }
+
+    // Players here who picked team T, without Except.
+    int TmPicked(AVholumeLevelGameState Gs, int T, int64 Except)
+    {
+        int N = 0;
+        for (int i = 0; Gs != nullptr && i < Gs.PlayerSyncDatas.Num(); i++)
+        {
+            int64 Id = Gs.PlayerSyncDatas[i].PlayerIdentity.PlayerId;
+            if (Id != Except && TmPickOf(Id) == T)
+                N++;
+        }
+        return N;
+    }
+
+    // The teams as a run would start with them, in the order of the lobby list: the picks, then everyone without
+    // one to the smallest team. 0 = every team is full.
+    TArray<int> TmPlan(AVholumeLevelGameState Gs)
+    {
+        TArray<int> Out;
+        TArray<int> Count;
+        for (int t = 0; t <= CR_TEAMS_MAX; t++)
+            Count.Add(0);
+        if (Gs == nullptr || Tm == nullptr)
+            return Out;
+        for (int i = 0; i < Gs.PlayerSyncDatas.Num(); i++)
+        {
+            int T = TmPickOf(Gs.PlayerSyncDatas[i].PlayerIdentity.PlayerId);
+            if (T > 0 && Tm.Size > 0 && Count[T] >= Tm.Size)
+                T = 0;
+            Out.Add(T);
+            Count[T] = Count[T] + 1;
+        }
+        for (int i = 0; i < Out.Num(); i++)
+        {
+            if (Out[i] != 0)
+                continue;
+            int Best = 0;
+            for (int t = 1; t <= Tm.Num; t++)
+            {
+                if (Tm.Size > 0 && Count[t] >= Tm.Size)
+                    continue;
+                if (Best == 0 || Count[t] < Count[Best])
+                    Best = t;
+            }
+            Out[i] = Best;
+            if (Best > 0)
+                Count[Best] = Count[Best] + 1;
+        }
+        return Out;
+    }
+
+    int TmCountIn(TArray<int> Plan, int T)
+    {
+        int N = 0;
+        for (int i = 0; i < Plan.Num(); i++)
+        {
+            if (Plan[i] == T)
+                N++;
+        }
+        return N;
+    }
+
+    bool TmReady()
+    {
+        TArray<int> Plan = TmPlan(GetGs());
+        int Used = 0;
+        for (int t = 1; t <= CR_TEAMS_MAX; t++)
+        {
+            if (TmCountIn(Plan, t) > 0)
+                Used++;
+        }
+        if (Used >= 2)
+            return true;
+        CrLog("TEAMS start refused, teams with players " + CrI(Used));
+        TellHost("Put players in at least two teams first.", "Pick at least two teams first");
+        return false;
+    }
+
+    // "team 2", "team two" or "team2", and nothing else in the message. 0 = not a pick.
+    int TmWord(TArray<FString> P)
+    {
+        FString W = "";
+        if (P.Num() == 2 && P[0] == "team")
+            W = P[1];
+        else if (P.Num() == 1)
+            W = P[0];
+        else
+            return 0;
+        bool bOne = P.Num() == 1;
+        if (bOne ? W == "team1" : (W == "1" || W == "one"))
+            return 1;
+        if (bOne ? W == "team2" : (W == "2" || W == "two"))
+            return 2;
+        if (bOne ? W == "team3" : (W == "3" || W == "three"))
+            return 3;
+        if (bOne ? W == "team4" : (W == "4" || W == "four"))
+            return 4;
+        return 0;
+    }
+
+    void TmChatPick(AVholumeLevelGameState Gs, int64 Id, int T)
+    {
+        if (Tm == nullptr || (S != nullptr && S.bActive))
+            return;                 // locked during a run
+        if (T > Tm.Num)
+        {
+            QueueChat(CrSay("There are only " + CrI(Tm.Num) + " teams, pick 1 to " + CrI(Tm.Num), "There are only " + CrI(Tm.Num) + " teams"));
+            return;
+        }
+        if (Tm.Size > 0 && TmPicked(Gs, T, Id) >= Tm.Size)
+        {
+            QueueChat(CrSay("Team " + CrI(T) + " is full, pick another one", "Team " + CrI(T) + " is full"));
+            return;
+        }
+        TmSetPick(Id, T);
+    }
+
+    void TmShuffle(AVholumeLevelGameState Gs)
+    {
+        if (Gs == nullptr || Tm == nullptr)
+            return;
+        TArray<int> Ord;
+        for (int i = 0; i < Gs.PlayerSyncDatas.Num(); i++)
+            Ord.Add(i);
+        for (int i = Ord.Num() - 1; i > 0; i--)
+        {
+            int j = Math::RandRange(0, i);
+            int V = Ord[i];
+            Ord[i] = Ord[j];
+            Ord[j] = V;
+        }
+        int T = 0;
+        for (int i = 0; i < Ord.Num(); i++)
+        {
+            T = T >= Tm.Num ? 1 : T + 1;
+            bool bSpot = Tm.Size == 0 || i < Tm.Num * Tm.Size;
+            TmSetPick(Gs.PlayerSyncDatas[Ord[i]].PlayerIdentity.PlayerId, bSpot ? T : 0);
+        }
+    }
+
+    // Chat shows the line-up once, a few seconds after the last change, when everybody here has picked.
+    void TmLineupTick(AVholumeLevelGameState Gs, float64 Now)
+    {
+        if (ModeSel != 2 || Tm == nullptr || !Tm.bNews || (S != nullptr && S.bActive) || Now < LineupAt)
+            return;
+        LineupAt = Now + 1.0;
+        int N = Gs.PlayerSyncDatas.Num();
+        if (N < 2)
+            return;
+        TArray<FString> Parts;
+        int Used = 0;
+        for (int t = 1; t <= Tm.Num; t++)
+        {
+            TArray<FString> Ids;
+            TArray<FString> Names;
+            for (int i = 0; i < N; i++)
+            {
+                if (TmPickOf(Gs.PlayerSyncDatas[i].PlayerIdentity.PlayerId) != t)
+                    continue;
+                int64 Id = Gs.PlayerSyncDatas[i].PlayerIdentity.PlayerId;
+                Ids.Add(f"{Id}");
+                // the player boxes can show times in place of the name: a name seen before wins
+                int Row = SaveRow(Id);
+                Names.Add(bBoxOverride && Row >= 0 ? RowName(Row) : Gs.PlayerSyncDatas[i].PlayerIdentity.PlayerName);
+            }
+            FString Who = TmList(Ids, Names);
+            if (Who.Len() == 0)
+                continue;
+            Used++;
+            Parts.Add("Team " + CrI(t) + ": " + Who);
+        }
+        FString Line = CrWrap("", Parts);
+        if (Used < 2 || TmPicked(Gs, 0, 0) > 0 || Line == Tm.Shown)
+        {
+            LineupKey = "";
+            return;
+        }
+        if (Line != LineupKey)
+        {
+            LineupKey = Line;
+            LineupAt = Now + 4.0;   // the host may still be moving people
+            return;
+        }
+        Tm.Shown = Line;
+        Tm.bNews = false;
+        TmSave();
+        QueueChat(CrSay(Line, "Teams are set, see chat"));
+    }
+
+    // ---- during the run
+    void TmBegin(AVholumeLevelGameState Gs)
+    {
+        TArray<int> Plan = TmPlan(Gs);
+        S.NumTeams = Tm.Num;
+        S.TeamSize = 0;
+        for (int i = 0; i < Plan.Num() && i < Gs.PlayerSyncDatas.Num(); i++)
+        {
+            int Row = SaveRow(Gs.PlayerSyncDatas[i].PlayerIdentity.PlayerId);
+            if (Row < 0)
+                continue;
+            S.Team[Row] = Plan[i];
+            S.TeamFrom[Row] = 0;
+        }
+        for (int t = 1; t <= S.NumTeams; t++)
+        {
+            int N = TmCountIn(Plan, t);
+            if (N > S.TeamSize)
+                S.TeamSize = N;
+        }
+        TmRev++;
+        CrLog("TEAMS begin size " + CrI(S.TeamSize) + " " + TmLineupRun());
+    }
+
+    int TmOf(int Row)
+    {
+        if (S == nullptr || S.Mode != 2 || Row < 0 || Row >= S.Team.Num())
+            return 0;
+        return S.Team[Row];
+    }
+
+    // Does this player count on map M? Always, outside TEAMS.
+    bool TmCountsAt(int Row, int M)
+    {
+        if (S == nullptr || S.Mode != 2)
+            return true;
+        return TmOf(Row) > 0 && S.TeamFrom[Row] <= M;
+    }
+
+    // The teams that have players, 1..4.
+    TArray<int> TmCols()
+    {
+        TArray<int> Out;
+        for (int t = 1; S != nullptr && t <= S.NumTeams; t++)
+        {
+            for (int p = 0; p < S.Ids.Num(); p++)
+            {
+                if (TmOf(p) == t)
+                {
+                    Out.Add(t);
+                    break;
+                }
+            }
+        }
+        return Out;
+    }
+
+    // Players of the team who are here (not DNF) and count on the current map.
+    int TmHere(int T)
+    {
+        int N = 0;
+        for (int p = 0; p < S.Ids.Num(); p++)
+        {
+            if (TmOf(p) == T && !IsDnf(p) && TmCountsAt(p, S.Map))
+                N++;
+        }
+        return N;
+    }
+
+    // A new map: whoever is in no team takes an open spot, then the size every team is counted with is checked.
+    void TmEnterMap()
+    {
+        if (S == nullptr || S.Mode != 2)
+            return;
+        TArray<int> Cols = TmCols();
+        for (int p = 0; p < S.Ids.Num(); p++)
+        {
+            if (TmOf(p) != 0 || IsDnf(p))
+                continue;
+            int Best = 0;
+            int BestN = 0;
+            for (int c = 0; c < Cols.Num(); c++)
+            {
+                int N = TmHere(Cols[c]);
+                if (N < S.TeamSize && (Best == 0 || N < BestN))
+                {
+                    Best = Cols[c];
+                    BestN = N;
+                }
+            }
+            if (Best == 0)
+                break;
+            S.Team[p] = Best;
+            S.TeamFrom[p] = S.Map;
+            CrLog("TEAMS " + RowName(p) + " takes an open spot in team " + CrI(Best) + " from map " + CrI(S.Map + 1));
+            FString Join = CrSay(CrEll(RowName(p), 20) + " joins Team " + CrI(Best) + " from this map", CrEll(RowName(p), 14) + " joins Team " + CrI(Best));
+            if (S.PendingLine != "")
+                S.PendingLine += "\n" + Join;       // after the result of the last map
+            else
+                QueueChat(Join);
+        }
+        TmLatch();
+    }
+
+    // More players in a team than it is counted with (the host added one, somebody came back): every team is counted
+    // with the new size, on the earlier maps too.
+    void TmLatch()
+    {
+        if (S == nullptr || S.Mode != 2)
+            return;
+        TmRev++;
+        TArray<int> Cols = TmCols();
+        for (int c = 0; c < Cols.Num(); c++)
+        {
+            int N = TmHere(Cols[c]);
+            int Fin = 0;
+            for (int p = 0; p < S.Ids.Num(); p++)
+            {
+                if (TmOf(p) == Cols[c] && TmCountsAt(p, S.Map) && HasSplit(p, S.Map))
+                    Fin++;
+            }
+            if (Fin > N)
+                N = Fin;
+            if (N > S.TeamSize)
+            {
+                CrLog("TEAMS size " + CrI(S.TeamSize) + " -> " + CrI(N) + " (team " + CrI(Cols[c]) + ")");
+                S.TeamSize = N;
+            }
+        }
+    }
+
+    // Is this map in the totals? Closed, or left behind with somebody's time on it (manual runs).
+    bool TmMapIn(int M)
+    {
+        if (MapDoneAt(M))
+            return true;
+        if (M == S.Map && M != TmForce)
+            return false;
+        for (int p = 0; p < S.Ids.Num(); p++)
+        {
+            if (TmCountsAt(p, M) && HasSplit(p, M))
+                return true;
+        }
+        return false;
+    }
+
+    // Works all team times out again when something changed (the board asks five times a second).
+    void TmCalc()
+    {
+        bool bSum = SettingsPage.CrSharedSum();
+        if (TmRev == TmRevSeen && TmMapSeen == S.Map && bTmSumSeen == bSum)
+            return;
+        TmRevSeen = TmRev;
+        TmMapSeen = S.Map;
+        bTmSumSeen = bSum;
+        TmVal.Empty();
+        TmEst.Empty();
+        TmTot.Empty();
+        TmTotEst.Empty();
+        TmMapsIn = 0;
+        for (int i = 0; i < (CR_TEAMS_MAX + 1) * CR_STRIDE; i++)
+        {
+            TmVal.Add(0);
+            TmEst.Add(0);
+        }
+        for (int t = 0; t <= CR_TEAMS_MAX; t++)
+        {
+            TmTot.Add(0);
+            TmTotEst.Add(0);
+        }
+        TArray<int> Cols = TmCols();
+        for (int m = 0; m < S.Order.Num() && m < CR_STRIDE; m++)
+        {
+            if (!TmMapIn(m))
+                continue;
+            TArray<int> Sum;
+            TArray<int> Cnt;
+            TArray<int> Long;
+            for (int t = 0; t <= CR_TEAMS_MAX; t++)
+            {
+                Sum.Add(0);
+                Cnt.Add(0);
+                Long.Add(0);
+            }
+            for (int p = 0; p < S.Ids.Num(); p++)
+            {
+                int Ms = SplitOf(p, m);
+                if (Ms <= 0 || !TmCountsAt(p, m))
+                    continue;
+                int T = TmOf(p);
+                Sum[T] = Sum[T] + Ms;
+                Cnt[T] = Cnt[T] + 1;
+                if (Ms > Long[T])
+                    Long[T] = Ms;
+                Sum[0] = Sum[0] + Ms;           // 0 = everybody
+                Cnt[0] = Cnt[0] + 1;
+                if (Ms > Long[0])
+                    Long[0] = Ms;
+            }
+            if (Cnt[0] == 0)
+                continue;                       // nobody finished it: it does not count
+            TmMapsIn++;
+            float64 Avg = float64(Sum[0]) / float64(Cnt[0]);
+            for (int c = 0; c < Cols.Num(); c++)
+            {
+                int T = Cols[c];
+                int V = Long[T];
+                bool bFill = false;
+                if (bSum)
+                {
+                    int Miss = S.TeamSize - Cnt[T];
+                    if (Miss < 0)
+                        Miss = 0;
+                    V = Sum[T] + Math::FloorToInt(Avg * float64(Miss) + 0.5);
+                    bFill = Miss > 0;
+                }
+                else if (V == 0)
+                {
+                    V = Long[0];                // nobody of the team finished: the slowest time, never a free map
+                    bFill = true;
+                }
+                TmVal[T * CR_STRIDE + m] = V;
+                TmTot[T] = TmTot[T] + V;
+                if (bFill)
+                {
+                    TmEst[T * CR_STRIDE + m] = 1;
+                    TmTotEst[T] = 1;
+                }
+            }
+        }
+    }
+
+    int TmMap(int T, int M)
+    {
+        TmCalc();
+        int At = T * CR_STRIDE + M;
+        return M >= 0 && M < CR_STRIDE && At < TmVal.Num() ? TmVal[At] : 0;
+    }
+
+    bool TmMapEst(int T, int M)
+    {
+        TmCalc();
+        int At = T * CR_STRIDE + M;
+        return M >= 0 && M < CR_STRIDE && At < TmEst.Num() && TmEst[At] != 0;
+    }
+
+    int TmTotal(int T)
+    {
+        TmCalc();
+        return T < TmTot.Num() ? TmTot[T] : 0;
+    }
+
+    bool TmTotalEst(int T)
+    {
+        TmCalc();
+        return T < TmTotEst.Num() && TmTotEst[T] != 0;
+    }
+
+    int TmMapsCounted()
+    {
+        TmCalc();
+        return TmMapsIn;
+    }
+
+    // The map being played, with everybody's time so far. ADDED UP: a missing player runs along at the lobby average,
+    // or a shorter team would look ahead until the map is over.
+    int TmLive(int T)
+    {
+        int Sum = 0;
+        int Cnt = 0;
+        int Long = 0;
+        int All = 0;
+        int AllCnt = 0;
+        for (int p = 0; p < S.Ids.Num(); p++)
+        {
+            if (!TmCountsAt(p, S.Map))
+                continue;
+            int V = SplitOf(p, S.Map);
+            if (V <= 0)
+            {
+                if (IsDnf(p))
+                    continue;
+                V = PartialOf(p, S.Map) + LiveAccumOf(p);
+            }
+            All += V;
+            AllCnt++;
+            if (TmOf(p) != T)
+                continue;
+            Sum += V;
+            Cnt++;
+            if (V > Long)
+                Long = V;
+        }
+        if (!SettingsPage.CrSharedSum())
+            return Long;
+        int Miss = S.TeamSize - Cnt;
+        if (Miss > 0 && AllCnt > 0)
+            Sum += Math::FloorToInt(float64(All) / float64(AllCnt) * float64(Miss) + 0.5);
+        return Sum;
+    }
+
+    // Everybody of the team has left: it stays behind the teams that are still running.
+    bool TmGone(int T)
+    {
+        for (int p = 0; p < S.Ids.Num(); p++)
+        {
+            if (TmOf(p) == T && !IsDnf(p))
+                return false;
+        }
+        return true;
+    }
+
+    bool TmBefore(int A, int B)
+    {
+        bool bA = TmGone(A);
+        bool bB = TmGone(B);
+        if (bA != bB)
+            return bB;
+        return TmTotal(A) < TmTotal(B);
+    }
+
+    // Teams with the same total share a place.
+    int TmPlace(int T)
+    {
+        TArray<int> Cols = TmCols();
+        int N = 1;
+        for (int c = 0; c < Cols.Num(); c++)
+        {
+            if (Cols[c] != T && TmBefore(Cols[c], T))
+                N++;
+        }
+        return N;
+    }
+
+    TArray<int> TmOrder()
+    {
+        TArray<int> Out;
+        TArray<int> Cols = TmCols();
+        for (int c = 0; c < Cols.Num(); c++)
+        {
+            int At = Out.Num();
+            for (int o = 0; o < Out.Num(); o++)
+            {
+                if (TmBefore(Cols[c], Out[o]))
+                {
+                    At = o;
+                    break;
+                }
+            }
+            Out.Insert(Cols[c], At);
+        }
+        return Out;
+    }
+
+    // The names of a team, always in the same order (by player id).
+    FString TmNames(int T)
+    {
+        TArray<FString> Ids;
+        TArray<FString> Names;
+        for (int p = 0; p < S.Ids.Num(); p++)
+        {
+            if (TmOf(p) != T)
+                continue;
+            Ids.Add(S.Ids[p]);
+            Names.Add(RowName(p));
+        }
+        return TmList(Ids, Names);
+    }
+
+    FString TmList(TArray<FString> Ids, TArray<FString> Names)
+    {
+        FString Out = "";
+        TArray<int> Done;
+        for (int n = 0; n < Ids.Num(); n++)
+        {
+            int Next = -1;
+            for (int i = 0; i < Ids.Num(); i++)
+            {
+                if (!Done.Contains(i) && (Next < 0 || Ids[i] < Ids[Next]))
+                    Next = i;
+            }
+            Done.Add(Next);
+            Out += (Out.Len() > 0 ? ", " : "") + CrEll(Names[Next], 14);
+        }
+        return Out;
+    }
+
+    // The teams of the run that starts, unless chat already showed exactly these.
+    FString TmLineupRun()
+    {
+        TArray<FString> Parts;
+        TArray<int> Cols = TmCols();
+        for (int c = 0; c < Cols.Num(); c++)
+            Parts.Add("Team " + CrI(Cols[c]) + ": " + TmNames(Cols[c]));
+        if (TmNames(0).Len() > 0)
+            Parts.Add("No team: " + TmNames(0));
+        FString L = CrWrap("", Parts);
+        if (Tm == nullptr || L == Tm.Shown)
+            return "";
+        Tm.Shown = L;
+        Tm.bNews = false;
+        TmSave();
+        return "\n" + L;
+    }
+
+    // First message of a run: what is played and what wins it.
+    FString StartLine()
+    {
+        FString Short = S.bManual ? "Run started" : "Run started: " + CategoryName(S.Pool, S.bShuffled);
+        FString L = S.bManual ? "Run started: times count from here on" : Short;
+        if (S.Mode == 1)
+            L += ". One team, one total time";
+        else if (S.Mode == 2)
+            L += ". Lowest team total wins" + TmLineupRun();
+        else
+            L += ". Lowest total time wins";
+        return CrSay(L, Short);
+    }
+
+    // Player boxes during the countdown: at most 15 characters.
+    FString TmBox(int T)
+    {
+        if (T <= 0)
+            return "";
+        if (TmMapsCounted() == 0)
+            return "TEAM " + CrI(T);
+        FString Time = CrTenth(TmTotal(T));
+        FString Txt = "T" + CrI(T) + " " + CrI(TmPlace(T)) + ". " + Time;
+        return Txt.Len() <= 15 ? Txt : "T" + CrI(T) + " " + Time;
+    }
+
+    FString TmMapLine(int M)
+    {
+        TmForce = M;                // a manual map is announced while it is still the current one
+        TmRev++;
+        int Best = 0;
+        int BestMs = 0;
+        TArray<FString> Parts;
+        TArray<int> Ord = TmOrder();
+        for (int o = 0; o < Ord.Num(); o++)
+        {
+            int T = Ord[o];
+            if (TmGone(T) && !TmGone(Ord[0]))
+            {
+                Parts.Add("Team " + CrI(T) + " left");
+                continue;
+            }
+            int Ms = TmMap(T, M);
+            if (Ms > 0 && (BestMs == 0 || Ms < BestMs))
+            {
+                Best = T;           // fastest on this map: the headline
+                BestMs = Ms;
+            }
+            FString L = CrI(TmPlace(T)) + ". Team " + CrI(T) + " " + CrSplit(Ms) + (TmMapEst(T, M) ? "*" : "");
+            if (M > 0)
+                L += ", total " + CrSplit(TmTotal(T)) + (TmTotalEst(T) ? "*" : "");
+            Parts.Add(L);
+        }
+        TmForce = -1;
+        TmRev++;
+        if (Best == 0)
+            return NoFinish(M);
+        return CrSay(CrWrap(MapHead(M), Parts), CrEll(ShortAt(M), 12) + ": Team " + CrI(Best) + " " + CrSplit(BestMs));
+    }
+
+    void TmFinal(FString Reason)
+    {
+        FString Hdr = FinalHead(Reason);
+        TArray<int> Ord = TmOrder();
+        if (TmMapsCounted() == 0 || Ord.Num() == 0)
+        {
+            QueueChat(Hdr);
+            return;
+        }
+        bool bTie = Ord.Num() > 1 && TmPlace(Ord[1]) == 1;
+        if (bTie)
+            Hdr += ". Tie at " + CrTime(TmTotal(Ord[0]));
+        else
+            Hdr += (Reason == "complete" ? ". Winner: Team " : ". In front: Team ") + CrI(Ord[0]) + " " + CrTime(TmTotal(Ord[0])) + (TmTotalEst(Ord[0]) ? "*" : "");
+        FString Short = bTie ? "Tie at " + CrTime(TmTotal(Ord[0])) : (Reason == "complete" ? "Winner: Team " : "In front: Team ") + CrI(Ord[0]) + " " + CrSplit(TmTotal(Ord[0]));
+        QueueChat(CrSay(Hdr, Short));
+        if (!SettingsPage.CrChatStandings())
+            return;
+        bool bStar = false;
+        for (int o = 0; o < Ord.Num(); o++)
+        {
+            int T = Ord[o];
+            if (TmGone(T) && !TmGone(Ord[0]))
+            {
+                QueueChat(CrSay("Team " + CrI(T) + " left | " + TmNames(T), Short));     // its total is made of filled-in times
+                continue;
+            }
+            bool bE = TmTotalEst(T);
+            bStar = bStar || bE;
+            QueueChat(CrSay(CrI(TmPlace(T)) + ". Team " + CrI(T) + " " + CrTime(TmTotal(T)) + (bE ? "*" : "") + " | " + TmNames(T), Short));
+        }
+        if (bStar)
+            QueueChat(CrSay(SettingsPage.CrSharedSum() ? "* a missing player counts as the lobby average" : "* nobody of that team finished, so the slowest time counts", Short));
+    }
+
+    // ---- the TEAMS board: a column per team, a row per map, the total, then the players
+    int TmBoardPlayers()
+    {
+        int Most = 1;
+        TArray<int> Cols = TmCols();
+        for (int c = 0; c < Cols.Num(); c++)
+        {
+            int N = 0;
+            for (int p = 0; p < S.Ids.Num(); p++)
+            {
+                if (TmOf(p) == Cols[c])
+                    N++;
+            }
+            if (N > Most)
+                Most = N;
+        }
+        return Most > 8 ? 8 : Most;
+    }
+
+    void BuildTeamsBoard(APlayerController PC, float64 VW, float64 VH, float64 Margin, int Shape, int Maps, bool bCompact)
+    {
+        int NC = TmCols().Num();
+        int NP = Shape - NC * 100;
+        if (NC == 0)
+            return;
+        int RowSize = bCompact ? 9 : 10;
+        float64 Step = bCompact ? 14.5 : 16.0;
+        int Vis = Math::FloorToInt((VH * 0.72 - 56.0) / Step) - NP - 3;
+        Vis = Math::Clamp(Vis, 4, 14);
+        if (Maps > 0 && Maps < Vis)
+            Vis = Maps;
+        int NumRows = Vis + 3 + NP;             // header, maps, total, "players", players
+        float64 CharPx = float64(RowSize) * 0.75;   // measured: about 0.66
+        float64 LabPx = 16.0 * CharPx + 8.0;
+        float64 ColPx = 17.0 * CharPx + 16.0;
+        float64 W = 34.0 + LabPx + ColPx * float64(NC);
+        if (W > VW * 0.62)
+        {
+            W = VW * 0.62;
+            ColPx = (W - 34.0 - LabPx) / float64(NC);
+        }
+        TeamBarColW = Math::FloorToInt((ColPx - 16.0) / CharPx);
+        float64 H = 30.0 + float64(NumRows) * Step + 26.0;
+        TeamBar = Cast<UCrPanel>(WidgetBlueprint::CreateWidget(TSubclassOf<UUserWidget>(UCrPanel::StaticClass()), PC));
+        if (TeamBar == nullptr)
+            return;
+        TeamBar.Build(float(VW - Margin - W), float(Margin), float(W), float(H), NumRows, bCompact ? 10 : 11, RowSize, float(Step));
+        TeamBar.BuildGrid(NumRows, NC, float(12.0 + LabPx), float(ColPx), float(Step), RowSize, float(W));
+        TeamBar.AddToViewport(66);
+        TeamBar.SetVisibility(ESlateVisibility::Collapsed);
+        TeamBarPlayers = Shape;
+        TeamBarMaps = Maps;
+        TeamBarVis = Vis;
+        TeamBarLabW = 16;
+    }
+
+    void DrawTeamsBoard()
+    {
+        TArray<int> Cols = TmCols();
+        if (TeamBar == nullptr || Cols.Num() == 0 || TeamBarPlayers != Cols.Num() * 100 + TmBoardPlayers())
+            return;
+        int NP = TmBoardPlayers();
+        TeamBar.SetVisibility(ESlateVisibility::HitTestInvisible);
+        int Count = S.Order.Num();
+        int First = 0;
+        if (Count > TeamBarVis)
+            First = Math::Clamp(S.Map - Math::FloorToInt(float64(TeamBarVis) / 2.0), 0, Count - TeamBarVis);
+        FString Head = "TEAMS";
+        if (S.bActive)
+            Head += "  MAP " + CrI(S.Map >= 0 ? S.Map + 1 : 0) + "/" + CrI(Count);
+        Head += SettingsPage.CrSharedSum() ? "  ADDED TOGETHER" : "  SLOWEST PLAYER";
+        if (S.Timing == 1)
+            Head += "  LEVEL TIMES";
+        TeamBar.SetLine(TeamBar.Title, CrEll(Head, 22 + Cols.Num() * 14), CrGold());
+        TeamBar.SetLine(TeamBar.Rows[0], "MAP", CrGrey());
+        bool bStar = false;
+        int RT = 1 + TeamBarVis;
+        TeamBar.SetLine(TeamBar.Rows[RT], "TOTAL", CrGreen());
+        TeamBar.SetLine(TeamBar.Rows[RT + 1], "PLAYERS", CrGrey());
+        for (int r = 0; r < TeamBarVis; r++)
+        {
+            int m = First + r;
+            FLinearColor C = m == S.Map ? CrAccent() : (m < Count && TmMapIn(m) ? CrWhite() : CrDim());
+            TeamBar.SetLine(TeamBar.Rows[1 + r], m < Count ? CrEll(CrI(m + 1) + " " + ShortAt(m), TeamBarLabW - 1) : "", C);
+        }
+        for (int r = 0; r < NP; r++)
+            TeamBar.SetLine(TeamBar.Rows[RT + 2 + r], "", CrGrey());
+        for (int c = 0; c < Cols.Num(); c++)
+        {
+            int T = Cols[c];
+            FString Place = TmMapsCounted() > 0 ? CrI(TmPlace(T)) + ". " : "";
+            TeamBar.SetCell(0, c, Place + "TEAM " + CrI(T), CrTeamCol(T));
+            for (int r = 0; r < TeamBarVis; r++)
+            {
+                int m = First + r;
+                FString Txt = "";
+                FLinearColor C = CrDim();
+                if (m < Count && TmMapIn(m))
+                {
+                    int V = TmMap(T, m);
+                    Txt = V > 0 ? CrSplit(V) + (TmMapEst(T, m) ? "*" : "") : "--";
+                    bStar = bStar || TmMapEst(T, m);
+                    C = m == S.Map ? CrAccent() : CrWhite();
+                }
+                else if (m == S.Map && S.bActive)
+                {
+                    Txt = CrTenth(TmLive(T));
+                    C = CrAccent();
+                }
+                else if (m < Count)
+                    Txt = "--";
+                TeamBar.SetCell(1 + r, c, Txt, C);
+            }
+            int Tot = TmTotal(T);
+            if (S.bActive && S.Map >= 0 && !TmMapIn(S.Map))
+                Tot += TmLive(T);
+            TeamBar.SetCell(RT, c, CrTime(Tot) + (TmTotalEst(T) ? "*" : ""), CrGreen());
+            TeamBar.SetCell(RT + 1, c, "", CrGrey());
+            int R = 0;
+            TArray<int> Who;
+            for (int w = 0; w < S.Ids.Num() * 2; w++)
+            {
+                bool bGone = w >= S.Ids.Num();
+                int q = bGone ? w - S.Ids.Num() : w;
+                if (TmOf(q) == T && IsDnf(q) == bGone)
+                    Who.Add(q);
+            }
+            for (int w = 0; w < Who.Num() && R < NP; w++)
+            {
+                int p = Who[w];
+                if (R == NP - 1 && Who.Num() > NP)
+                {
+                    TeamBar.SetCell(RT + 2 + R, c, "+" + CrI(Who.Num() - R) + " more", CrGrey());
+                    R++;
+                    break;
+                }
+                int Ms = SplitOf(p, S.Map);
+                if (Ms <= 0)
+                    Ms = PartialOf(p, S.Map) + LiveAccumOf(p);
+                FString Tail = IsDnf(p) ? "DNF" : (!TmCountsAt(p, S.Map) ? "next map" : (Ms > 0 ? CrSplit(Ms) : "--"));
+                FLinearColor C = IsDnf(p) ? CrRed() : (HasSplit(p, S.Map) ? CrWhite() : CrAccent());
+                TeamBar.SetCell(RT + 2 + R, c, CrEll(RowName(p), TeamBarColW - 1 - Tail.Len()) + " " + Tail, C);
+                R++;
+            }
+            while (R < NP)
+            {
+                TeamBar.SetCell(RT + 2 + R, c, "", CrGrey());
+                R++;
+            }
+        }
+        FString Foot = SettingsPage.CrKeyBoardName() + " hide";
+        if (bStar)
+            Foot += SettingsPage.CrSharedSum() ? "   * with lobby average" : "   * slowest time";
+        FString Out = TmNames(0);
+        if (Out.Len() > 0)
+            Foot += "   no team: " + CrEll(Out, 30);
+        TeamBar.SetLine(TeamBar.Footer, Foot, CrGrey());
+    }
+
+    // ---- the TEAMS page (menu row TEAMS): sizes, shuffle, and who is in which team
+    bool bTeamsOpen = false;
+    UCrPanel TeamsPage;
+    TArray<UTextBlock> TpLabel;
+    TArray<UTextBlock> TpValue;
+    UImage TpHover;
+    int TpSel = 0;
+    float64 TpNext = 0;
+    FString TpNote = "";
+    float64 TpNoteAt = 0;
+
+    // The menu keeps its own choices: changing them must not rewrite the run that just ended.
+    void SaveMenuPicks()
+    {
+        if (Tm == nullptr)
+            return;
+        Tm.MenuMode = ModeSel;
+        Tm.MenuTimer = TimingSel;
+        Tm.MenuMaps = MapsSel;
+        TmSave();
+    }
+
+    bool TmLocked() { return S != nullptr && S.bActive; }
+
+    FString TmMenuText()
+    {
+        if (ModeSel != 2)
+            return "";
+        if (Tm == nullptr)
+            return "";
+        return CrI(Tm.Num) + " teams, " + (Tm.Size == 0 ? "any size" : "up to " + CrI(Tm.Size) + " each");
+    }
+
+    int TpRows = 1;                 // player rows the page was built for
+
+    void TpOpen()
+    {
+        if (ModeSel != 2)
+            return;
+        APlayerController PC = Gameplay::GetPlayerController(0);
+        if (TeamsPage == nullptr && PC != nullptr)
+            TpBuild(PC);
+        if (TeamsPage == nullptr)
+            return;
+        bTeamsOpen = true;
+        TpSel = 0;
+        TpNote = "";
+        TeamsPage.SetVisibility(ESlateVisibility::HitTestInvisible);
+        TpRefresh();
+    }
+
+    void TpClose()
+    {
+        bTeamsOpen = false;
+        if (TeamsPage != nullptr)
+            TeamsPage.SetVisibility(ESlateVisibility::Collapsed);
+        RefreshMenu();
+    }
+
+    void TpBuild(APlayerController PC)
+    {
+        FVector2D VS = WidgetLayout::GetViewportSize();
+        float64 Sc = WidgetLayout::GetViewportScale();
+        if (Sc <= 0.01)
+            Sc = 1.0;
+        int Lines = 4 + TpRows;
+        float64 W = 640.0;
+        float64 H = 46.0 + float64(Lines) * 24.0 + 44.0;
+        TeamsPage = Cast<UCrPanel>(WidgetBlueprint::CreateWidget(TSubclassOf<UUserWidget>(UCrPanel::StaticClass()), PC));
+        if (TeamsPage == nullptr)
+            return;
+        TeamsPage.bGameFont = true;
+        TeamsPage.Build(float((VS.X / Sc - W) * 0.5), float((VS.Y / Sc - H) * 0.5), float(W), float(H), 0, 16, 12, 24.0);
+        TeamsPage.SetLine(TeamsPage.Title, "TEAMS", CrGold());
+        for (int r = 0; r < Lines; r++)
+        {
+            TpLabel.Add(TeamsPage.AddText("", 11, CrWhite(), 16, 48 + r * 24));
+            TpValue.Add(TeamsPage.AddText("", 11, CrGrey(), 340, 48 + r * 24));
+        }
+        TpLabel.Add(TeamsPage.AddText("", 10, CrGrey(), 12, float(H) - 38));    // the info line
+        TpHover = TeamsPage.AddRect(FLinearColor(0.45, 0.80, 0.85, 0.14), 8, 45, float(W) - 16, 22);
+        TpLabel.Add(TeamsPage.AddText("", 10, CrGrey(), 12, float(H) - 20));    // the footer
+        TeamsPage.AddToViewport(73);
+    }
+
+    void TpRow(int R, FString L, FString V, bool bSel, FLinearColor VC)
+    {
+        TeamsPage.SetLine(TpLabel[R], (bSel ? "> " : "  ") + L, bSel ? CrAccent() : CrWhite());
+        TeamsPage.SetLine(TpValue[R], V, VC);
+        if (bSel && TpHover != nullptr)
+            Cast<UCanvasPanelSlot>(TpHover.Slot).SetPosition(FVector2D(8, 45 + R * 24));
+    }
+
+    // Rows: 0 number of teams, 1 players per team, 2 shuffle, then the players, then BACK.
+    void TpRefresh()
+    {
+        AVholumeLevelGameState Gs = GetGs();
+        if (!bTeamsOpen || TeamsPage == nullptr || Gs == nullptr || Tm == nullptr)
+            return;
+        bool bRun = TmLocked();
+        int N = Gs.PlayerSyncDatas.Num();
+        int Want = Math::Clamp(N, 1, CR_TP_LIST);
+        APlayerController PC = Gameplay::GetPlayerController(0);
+        if (Want != TpRows && PC != nullptr)
+        {
+            TeamsPage.RemoveFromParent();       // somebody came or went: the page gets the right height again
+            TpLabel.Empty();
+            TpValue.Empty();
+            TpRows = Want;
+            TpBuild(PC);
+            if (TeamsPage == nullptr)
+                return;
+            TeamsPage.SetVisibility(ESlateVisibility::HitTestInvisible);
+        }
+        if (TpSel > 3 + N)
+            TpSel = 3 + N;
+        FLinearColor VC = bRun ? CrGrey() : CrGold();
+        TpRow(0, bRun ? "NUMBER OF TEAMS (LOCKED)" : "NUMBER OF TEAMS", CrI(Tm.Num), TpSel == 0, VC);
+        TpRow(1, bRun ? "PLAYERS PER TEAM (LOCKED)" : "PLAYERS PER TEAM", Tm.Size == 0 ? "No limit" : CrI(Tm.Size), TpSel == 1, VC);
+        TpRow(2, bRun ? "SHUFFLE TEAMS (LOCKED)" : "SHUFFLE TEAMS", "", TpSel == 2, CrGrey());
+        int Top = 0;
+        if (N > TpRows)
+            Top = Math::Clamp(TpSel - 3 - TpRows + 1, 0, N - TpRows);
+        for (int r = 0; r < TpRows; r++)
+        {
+            int i = Top + r;
+            if (i >= N)
+            {
+                TpRow(3 + r, "", "", false, CrGrey());
+                TeamsPage.SetLine(TpLabel[3 + r], "", CrGrey());
+                continue;
+            }
+            int64 Id = Gs.PlayerSyncDatas[i].PlayerIdentity.PlayerId;
+            int Row = SaveRow(Id);
+            FString Nm = bBoxOverride && Row >= 0 ? RowName(Row) : Gs.PlayerSyncDatas[i].PlayerIdentity.PlayerName;
+            int T = bRun ? TmOf(Row) : TmPickOf(Id);
+            FString V = T > 0 ? "Team " + CrI(T) : (bRun ? "No team" : "Not picked yet");
+            if (bRun && T > 0 && S.Map >= 0 && !TmCountsAt(Row, S.Map))
+                V += " from the next map";
+            TpRow(3 + r, CrEll(Nm, 26), V, TpSel == 3 + i, CrTeamCol(T));
+        }
+        int Back = 3 + (N < TpRows ? N : TpRows);
+        TpRow(Back, "BACK", "", TpSel == 3 + N, CrGrey());
+        for (int r = Back + 1; r < 4 + TpRows; r++)
+        {
+            TeamsPage.SetLine(TpLabel[r], "", CrGrey());
+            TeamsPage.SetLine(TpValue[r], "", CrGrey());
+        }
+        FString Info = "";
+        FLinearColor IC = CrGrey();
+        if (Gameplay::GetRealTimeSeconds() < TpNoteAt)
+        {
+            Info = TpNote;
+            IC = CrGold();
+        }
+        else if (!bRun && TmPicked(Gs, 0, 0) > 0)
+            Info = "Players can type \"team 1\" or \"team 2\" in chat";
+        else if (!bRun)
+        {
+            TArray<int> Plan = TmPlan(Gs);
+            int Lo = 999;
+            int Hi = 0;
+            FString Sizes = "";
+            for (int t = 1; t <= Tm.Num; t++)
+            {
+                int C = TmCountIn(Plan, t);
+                Sizes += (t > 1 ? " v " : "") + CrI(C);
+                if (C > 0 && C < Lo)
+                    Lo = C;
+                if (C > Hi)
+                    Hi = C;
+            }
+            Info = "Starts as " + Sizes;
+            int Left = TmCountIn(Plan, 0);
+            if (Left > 0)
+                Info += ", " + CrI(Left) + " without a spot";
+            if (Hi > Lo && SettingsPage.CrSharedSum())
+                Info += ". Smaller teams: lobby average added";
+            else if (Hi > Lo)
+            {
+                Info += ". Bigger teams have it harder";
+                IC = CrGold();
+            }
+        }
+        TeamsPage.SetLine(TpLabel[4 + TpRows], Info, IC);
+        TeamsPage.SetLine(TpLabel[5 + TpRows], SettingsPage.CrKeyMenuName() + " back   Up/Down choose   F8 change", CrGrey());
+    }
+
+    void TpSay(FString V)
+    {
+        TpNote = V;
+        TpNoteAt = Gameplay::GetRealTimeSeconds() + 3.0;
+    }
+
+    void TpPoll(APlayerController PC)
+    {
+        AVholumeLevelGameState Gs = GetGs();
+        if (Gs == nullptr)
+            return;
+        int Last = 3 + Gs.PlayerSyncDatas.Num();
+        bool bDo = false;
+        if (KeyEdge(PC, EKeys::Down, bKeyDown))
+        {
+            TpSel = TpSel >= Last ? 0 : TpSel + 1;
+            bDo = true;
+        }
+        if (KeyEdge(PC, EKeys::Up, bKeyUp))
+        {
+            TpSel = TpSel <= 0 ? Last : TpSel - 1;
+            bDo = true;
+        }
+        if (KeyEdge(PC, EKeys::F8, bKeyF8))
+        {
+            if (TpSel >= Last)
+            {
+                TpClose();
+                return;
+            }
+            TpAct(Gs);
+            bDo = true;
+        }
+        float64 Now = Gameplay::GetRealTimeSeconds();
+        if (bDo || Now >= TpNext)
+        {
+            TpNext = Now + 0.5;         // chat picks and new players show up by themselves
+            TpRefresh();
+        }
+    }
+
+    void TpAct(AVholumeLevelGameState Gs)
+    {
+        bool bRun = TmLocked();
+        if (TpSel < 3)
+        {
+            if (bRun)
+            {
+                TpSay("Locked during a run");
+                return;
+            }
+            if (TpSel == 0)
+                Tm.Num = Tm.Num >= CR_TEAMS_MAX ? 2 : Tm.Num + 1;
+            else if (TpSel == 1)
+            {
+                Tm.Size = Tm.Size == 0 ? 2 : (Tm.Size >= 4 ? 0 : Tm.Size + 1);
+                TmTrim(Gs);
+            }
+            else
+                TmShuffle(Gs);
+            TmSave();
+            return;
+        }
+        int64 Id = Gs.PlayerSyncDatas[TpSel - 3].PlayerIdentity.PlayerId;
+        if (!bRun)
+        {
+            // the next team with room, after the last one "not picked"
+            int T = TmPickOf(Id) + 1;
+            while (T <= Tm.Num && Tm.Size > 0 && TmPicked(Gs, T, Id) >= Tm.Size)
+                T++;
+            TmSetPick(Id, T > Tm.Num ? 0 : T);
+            return;
+        }
+        // during a run only somebody who does not count yet, from the next map
+        TmPlaceLate(SaveRow(Id));
+    }
+
+    // Smaller teams: whoever does not fit any more has to pick again.
+    void TmTrim(AVholumeLevelGameState Gs)
+    {
+        TArray<int> Count;
+        for (int t = 0; t <= CR_TEAMS_MAX; t++)
+            Count.Add(0);
+        for (int i = 0; i < Gs.PlayerSyncDatas.Num() && Tm.Size > 0; i++)
+        {
+            int64 Id = Gs.PlayerSyncDatas[i].PlayerIdentity.PlayerId;
+            int T = TmPickOf(Id);
+            Count[T] = Count[T] + 1;
+            if (T > 0 && Count[T] > Tm.Size)
+                TmSetPick(Id, 0);
+        }
+    }
+
+    void TmPlaceLate(int Row)
+    {
+        if (Row < 0 || S == nullptr || S.Mode != 2)
+            return;
+        if (S.Map < 0 || (TmOf(Row) > 0 && TmCountsAt(Row, S.Map)))
+        {
+            TpSay("Teams are locked during a run");
+            return;
+        }
+        TArray<int> Cols = TmCols();
+        int T = 0;
+        for (int c = Cols.Num() - 1; c >= 0; c--)
+        {
+            if (Cols[c] > TmOf(Row))
+                T = Cols[c];
+        }
+        S.Team[Row] = T;
+        S.TeamFrom[Row] = S.Map + 1;
+        TmRev++;
+        SaveSession();
+        CrLog("TEAMS host puts " + RowName(Row) + " in team " + CrI(T) + " from map " + CrI(S.Map + 2));
+    }
+
     void RecordSplit(int Row, int M, int MsIn)
     {
         if (S == nullptr || Row < 0 || M < 0 || M >= CR_STRIDE || MsIn <= 0)
@@ -1708,6 +3059,7 @@ class UCrSubsystem : UScriptWorldSubsystem
         }
         EnsureRowArrays(Row);
         S.Splits[At] = Ms;
+        TmRev++;
         S.Locked[Row] = S.Locked[Row] + Ms;
         S.Banked[Row] = 0;
         CrLog("SPLIT ok row " + CrI(Row) + " map " + CrI(M + 1) + " ms " + CrI(Ms) + " locked " + CrI(S.Locked[Row]));
@@ -1842,7 +3194,7 @@ class UCrSubsystem : UScriptWorldSubsystem
             if (!Runners[k].bSeen)
                 continue;
             Seen++;
-            if (IsDnf(Runners[k].Row) || LateForMap(Runners[k].Row))
+            if (IsDnf(Runners[k].Row) || LateForMap(Runners[k].Row) || !TmCountsAt(Runners[k].Row, S.Map))
                 continue;
             Need++;
         }
@@ -1857,7 +3209,7 @@ class UCrSubsystem : UScriptWorldSubsystem
             {
                 for (int p = 0; p < S.Ids.Num(); p++)
                 {
-                    if (IsDnf(p) || LateForMap(p))
+                    if (IsDnf(p) || LateForMap(p) || !TmCountsAt(p, S.Map))
                         continue;
                     if (LiveOf(p) < 0)
                     {
@@ -1882,7 +3234,7 @@ class UCrSubsystem : UScriptWorldSubsystem
                     if (!Runners[k].bSeen)
                         continue;
                     int Row = Runners[k].Row;
-                    if (IsDnf(Row) || LateForMap(Row))
+                    if (IsDnf(Row) || LateForMap(Row) || !TmCountsAt(Row, S.Map))
                         continue;
                     if (Runners[k].bSpectating)
                         continue;               // a spectator never gets a split
@@ -1921,6 +3273,7 @@ class UCrSubsystem : UScriptWorldSubsystem
         if (S.MapDone[S.Map] != 0)
             return;
         S.MapDone[S.Map] = 1;
+        TmLatch();
         FString Line = SettingsPage.CrChatStandings() ? BuildMapLine(S.Map) : "";
         CrLog("MAP CLOSE " + CrShort(S.Order[S.Map]) + " map " + CrI(S.Map + 1) + " line: " + Line);
         SaveSession();
@@ -2115,7 +3468,7 @@ class UCrSubsystem : UScriptWorldSubsystem
     // (during the countdown, or for a few seconds when the countdown is off).
     void AutoTeamBoard()
     {
-        if (S == nullptr || S.Mode != 1)
+        if (S == nullptr || S.Mode == 0)
             return;
         float64 Now = Gameplay::GetRealTimeSeconds();
         int C = SettingsPage.CrCountdown();
@@ -2158,7 +3511,7 @@ class UCrSubsystem : UScriptWorldSubsystem
                 {
                     bWaitTold = true;                // one line, only when it takes longer than a normal load
                     CrLog("HOLD waiting for " + Missing);
-                    QueueChat("Waiting for " + CrEll(Missing, 60) + " (up to 60 s, host: F8 starts now)");
+                    QueueChat("Waiting for " + CrEll(Missing, 50) + ", a minute at most\tWaiting for " + CrEll(Missing, 18));
                 }
                 return;
             }
@@ -2287,6 +3640,16 @@ class UCrSubsystem : UScriptWorldSubsystem
                 bBoxOverride = true;
                 continue;
             }
+            if (S.Mode == 2)
+            {
+                FString TmTxt = TmBox(TmOf(Row));
+                if (TmTxt.Len() > 0)
+                {
+                    SetBox(Gs, i, TmTxt);
+                    bBoxOverride = true;
+                }
+                continue;
+            }
             int Pos = 1;
             for (int o = 0; o < Ord.Num(); o++)
             {
@@ -2381,21 +3744,22 @@ class UCrSubsystem : UScriptWorldSubsystem
 
     FString CategoryName(int Pool, bool bShuffled)
     {
-        FString P = Pool == 0 ? "main" : "B-sides";
-        if (bShuffled)
-            P = "shuffled " + P;
-        return P;
+        return (Pool == 0 ? "Main" : "B-sides") + (bShuffled ? ", shuffled" : "");
     }
 
     // AUTO: the mod holds the map list and moves the lobby.
     void StartRun(int Pool, bool bShuffled)
     {
+        if (ModeSel == 2 && !TmReady())
+            return;
         if (S != nullptr && S.bActive)
             FinishRun("replaced");      // never lose the standings of the run being replaced
         ReleaseHold(GetGs(), "new run");
         UCrSession N = Cast<UCrSession>(Gameplay::CreateSaveGameObject(TSubclassOf<USaveGame>(UCrSession::StaticClass())));
         if (N == nullptr)
             return;
+        if (S != nullptr)
+            N.Chat = S.Chat;            // lines that still have to go out
         S = N;
         S.Version = CR_SAVE_VERSION;
         S.bActive = true;
@@ -2417,7 +3781,6 @@ class UCrSubsystem : UScriptWorldSubsystem
         bSwitchWait = false;
         bPendingStart = false;
         FinBaseMap = -2;
-        S.PendingLine = "Times are being tracked: " + CategoryName(Pool, bShuffled) + " speedrun";
         NextChat = 0;               // the start line goes out with the countdown
         int At = FindMapInOrder(Level);
         FString StartWhere = At == 0 ? " on map 1" : " travel to map 1";
@@ -2429,6 +3792,11 @@ class UCrSubsystem : UScriptWorldSubsystem
             for (int i = 0; i < GsR.PlayerSyncDatas.Num(); i++)
                 EnsureRow(GsR.PlayerSyncDatas[i].PlayerIdentity.PlayerId, GsR.PlayerSyncDatas[i].PlayerIdentity.PlayerName);
         }
+        if (S.Mode == 2)
+        {
+            TmBegin(GsR);
+        }
+        S.PendingLine = StartLine();
         if (At == 0)
         {
             S.Map = 0;
@@ -2448,12 +3816,16 @@ class UCrSubsystem : UScriptWorldSubsystem
     // MANUAL: no map control, just listen and time.
     void StartManual()
     {
+        if (ModeSel == 2 && !TmReady())
+            return;
         if (S != nullptr && S.bActive)
             FinishRun("replaced");      // never lose the standings of the run being replaced
         ReleaseHold(GetGs(), "new run");
         UCrSession N = Cast<UCrSession>(Gameplay::CreateSaveGameObject(TSubclassOf<USaveGame>(UCrSession::StaticClass())));
         if (N == nullptr)
             return;
+        if (S != nullptr)
+            N.Chat = S.Chat;            // lines that still have to go out
         S = N;
         S.Version = CR_SAVE_VERSION;
         S.bActive = true;
@@ -2465,7 +3837,14 @@ class UCrSubsystem : UScriptWorldSubsystem
         bSwitchWait = false;
         bPendingStart = false;
         FinBaseMap = -2;
-        QueueChat("Times are being tracked from here on, manual map selection");
+        if (S.Mode == 2)
+        {
+            AVholumeLevelGameState GsM = GetGs();
+            for (int i = 0; GsM != nullptr && i < GsM.PlayerSyncDatas.Num(); i++)
+                EnsureRow(GsM.PlayerSyncDatas[i].PlayerIdentity.PlayerId, GsM.PlayerSyncDatas[i].PlayerIdentity.PlayerName);
+            TmBegin(GsM);
+        }
+        QueueChat(StartLine());
         NextChat = 0;
         CrLog("START manual at " + Level);
         RestartEveryone();
@@ -2516,15 +3895,25 @@ class UCrSubsystem : UScriptWorldSubsystem
             NextBoard = Gameplay::GetRealTimeSeconds() + 0.2;
             CrLog("BOARD opened at run end");
         }
+        bStopArmed = false;
+        RunEndedAt = Gameplay::GetRealTimeSeconds();
+        if (bMenuOpen)
+            RefreshMenu();              // STOP RUN is START RUN again
     }
 
     // ---- chat ----------------------------------------------------------------------------------
-    void QueueChat(FString Line)
+    // Chat from the host, one message per line of the text.
+    void QueueChat(FString Text)
     {
-        if (Line.Len() == 0 || S == nullptr)
+        if (Text.Len() == 0 || S == nullptr)
             return;
-        ChatQ.Add(Line);
-        S.Chat.Add(Line);
+        TArray<FString> Lines;
+        Text.ParseIntoArray(Lines, "\n", true);
+        for (int i = 0; i < Lines.Num(); i++)
+        {
+            ChatQ.Add(Lines[i]);
+            S.Chat.Add(Lines[i]);
+        }
         while (ChatQ.Num() > 16)
         {
             ChatQ.RemoveAt(0);
@@ -2534,10 +3923,26 @@ class UCrSubsystem : UScriptWorldSubsystem
         SaveSession();
     }
 
+    // Something only the host has to know: in the menu when that is open, else in chat.
+    void TellHost(FString Text, FString Short)
+    {
+        if (!bMenuOpen)
+        {
+            QueueChat(CrSay(Text, Short));
+            return;
+        }
+        MenuNote = Text;
+        MenuNoteAt = Gameplay::GetRealTimeSeconds() + 5.0;
+        RefreshMenu();
+    }
+
     void FlushChat(AVholumeLevelGameState Gs, float64 Now)
     {
         if (ChatQ.Num() == 0 || Now < NextChat)
             return;
+        ANewParkourCharacter Me = Cast<ANewParkourCharacter>(Gameplay::GetPlayerCharacter(0));
+        if (Me == nullptr)
+            return;                 // still loading: the line waits
         FString Line = ChatQ[0];
         ChatQ.RemoveAt(0);
         if (S != nullptr && S.Chat.Num() > 0)
@@ -2546,7 +3951,32 @@ class UCrSubsystem : UScriptWorldSubsystem
             SaveSession();
         }
         NextChat = Now + CR_POP;
-        Gs.BroadcastSystemMessage(Line);
+        TArray<FString> Two;
+        Line.ParseIntoArray(Two, "\t", true);
+        if (Two.Num() == 0)
+            return;
+        Line = Two[0];
+        Sent.Add(Line);             // ChatTick must not read it as a pick or a command
+        while (Sent.Num() > 16)
+            Sent.RemoveAt(0);
+        // The game signs a chat line with the name in the player box. During the countdown that box shows a total,
+        // so the real name goes in for the moment of sending.
+        int Mine = -1;
+        for (int i = 0; i < Gs.PlayerSyncDatas.Num() && bBoxOverride; i++)
+        {
+            if (Gs.PlayerSyncDatas[i].PlayerIdentity.PlayerId == Gs.GetHostPlayerId())
+                Mine = i;
+        }
+        int Row = Mine < 0 ? -1 : SaveRow(Gs.PlayerSyncDatas[Mine].PlayerIdentity.PlayerId);
+        FString Box = "";
+        if (Row >= 0 && Row < S.Names.Num() && S.Names[Row].Len() > 0)
+        {
+            Box = Gs.PlayerSyncDatas[Mine].PlayerIdentity.PlayerName;
+            Gs.PlayerSyncDatas[Mine].PlayerIdentity.PlayerName = S.Names[Row];
+        }
+        Me.SendChatMessage(Line, EChatMessageType::Player, Two.Num() > 1 ? Two[1] : Line);
+        if (Box.Len() > 0)
+            Gs.PlayerSyncDatas[Mine].PlayerIdentity.PlayerName = Box;
     }
 
     // The game's chat log: /startrun, /startrandomrun (both with an optional "bside") and /stoprun.
@@ -2563,11 +3993,22 @@ class UCrSubsystem : UScriptWorldSubsystem
             FChatMessage C = Gs.ChatHistory[i];
             if (C.Type != EChatMessageType::Player)
                 continue;
+            if (Gs.IsLocalMulticastTarget(C.PlayerId) && Sent.Contains(C.Message))
+                continue;           // our own line
             FString L = C.Message.TrimStartAndEnd().ToLower();
             TArray<FString> P;
             L.ParseIntoArray(P, " ", true);
             if (P.Num() == 0)
                 continue;
+            if (ModeSel == 2)
+            {
+                int Pick = TmWord(P);
+                if (Pick > 0)
+                {
+                    TmChatPick(Gs, C.PlayerId, Pick);
+                    continue;
+                }
+            }
             FString Cmd = P[0];
             bool bB = false;
             for (int a = 1; a < P.Num(); a++)
@@ -2597,6 +4038,8 @@ class UCrSubsystem : UScriptWorldSubsystem
             return "";
         if (S.Mode == 1)
             return BuildTeamLine(M);
+        if (S.Mode == 2)
+            return TmMapLine(M);
         TArray<int> Ord;
         for (int p = 0; p < S.Ids.Num(); p++)
         {
@@ -2614,36 +4057,38 @@ class UCrSubsystem : UScriptWorldSubsystem
             }
             Ord.Insert(p, At);
         }
-        int Total = S.Order.Num();
-        int N = M + 1;
-        FString Line = "MAP " + f"{N}" + "/" + f"{Total}" + " " + CrShort(S.Order[M]);
-        for (int i = 0; i < Ord.Num() && i < CR_PLAYERS; i++)
+        TArray<FString> Parts;
+        int Show = Ord.Num() > 4 ? 3 : Ord.Num();      // a full lobby: the top 3, chat stays short (the board has everyone)
+        for (int i = 0; i < Show; i++)
+            Parts.Add(CrI(i + 1) + ". " + CrEll(S.Names[Ord[i]], 14) + " " + CrSplit(SplitOf(Ord[i], M)));
+        FString Out = Ord.Num() > 0 ? CrWrap(MapHead(M), Parts) : NoFinish(M);
+        if (Ord.Num() > 0)
+            Out = CrSay(Out, CrEll(ShortAt(M), 11) + ": " + CrEll(S.Names[Ord[0]], 10) + " " + CrSplit(SplitOf(Ord[0], M)));
+        if (M == 0)
+            return Out;             // the totals are the same times
+        TArray<FString> Top;
+        TArray<int> All = OrderedRows();
+        FString Lead = "";
+        for (int i = 0; i < All.Num() && Top.Num() < 3; i++)
         {
-            int p = Ord[i];
-            int Pos = i + 1;
-            Line += " | " + f"{Pos}" + " " + S.Names[p] + " " + CrSplit(SplitOf(p, M)) + " (" + CrTime(TotalOf(p)) + ")";
-        }
-        if (S.Ids.Num() > CR_PLAYERS)
-        {
-            // a big lobby: the best 8 and counts, the rest is on the board
-            int Dnf = 0;
-            for (int p = 0; p < S.Ids.Num(); p++)
+            if (!IsDnf(All[i]) && !IsLate(All[i]) && TotalOf(All[i]) > 0)
             {
-                if (IsDnf(p))
-                    Dnf++;
+                if (Top.Num() == 0)
+                    Lead = "Leading: " + CrEll(S.Names[All[i]], 12) + " " + CrSplit(TotalOf(All[i]));
+                Top.Add(CrI(Top.Num() + 1) + ". " + CrEll(S.Names[All[i]], 14) + " " + CrSplit(TotalOf(All[i])) + (MissedBy(All[i]) > 0 ? ", missed " + CrI(MissedBy(All[i])) : ""));
             }
-            if (Ord.Num() > CR_PLAYERS)
-                Line += " | +" + CrI(Ord.Num() - CR_PLAYERS) + " more";
-            if (Dnf > 0)
-                Line += " | DNF " + CrI(Dnf);
-            return Line;
         }
-        for (int p = 0; p < S.Ids.Num(); p++)
-        {
-            if (IsDnf(p))
-                Line += " | DNF " + S.Names[p];
-        }
-        return Line;
+        return Top.Num() > 0 ? Out + "\n" + CrSay(CrWrap("Overall", Top), Lead) : Out;
+    }
+
+    FString NoFinish(int M) { return CrSay(MapHead(M) + " | nobody finished", CrEll(ShortAt(M), 16) + ": no finish"); }
+
+    FString MapHead(int M)
+    {
+        FString N = "Map " + CrI(M + 1);
+        if (!S.bManual)
+            N += " of " + CrI(S.Order.Num());
+        return N + ", " + CrShort(S.Order[M]);
     }
 
     // SHARED chat line: one team line per map, no placements (spec MODE VS / SHARED).
@@ -2651,31 +4096,49 @@ class UCrSubsystem : UScriptWorldSubsystem
     {
         if (S == nullptr || M < 0 || M >= S.Order.Num())
             return "";
+        if (TeamMapTime(M) <= 0)
+            return NoFinish(M);
         int Tot = TeamTotal();
         if (!MapDoneAt(M))
             Tot += TeamMapTime(M);      // the map is being left without being closed
-        int N = M + 1;
-        int Total = S.Order.Num();
-        return "MAP " + f"{N}" + "/" + f"{Total}" + " " + CrShort(S.Order[M]) + ": team " + CrSplit(TeamMapTime(M)) + "  total " + CrTime(Tot);
+        return CrSay(MapHead(M) + " | " + CrSplit(TeamMapTime(M)) + (M > 0 ? " | total " + CrSplit(Tot) : ""), CrEll(ShortAt(M), 18) + ": " + CrSplit(TeamMapTime(M)));
     }
 
-    // Lowest total first; DNF last, LATE behind everyone who was in from the start.
+    // Maps the run has been through that this player has no time on. The map being played does not count yet.
+    int MissedBy(int Row)
+    {
+        int N = 0;
+        for (int m = 0; S != nullptr && m < S.Order.Num(); m++)
+        {
+            if (HasSplit(Row, m))
+                continue;
+            bool bCounts = MapDoneAt(m);
+            for (int p = 0; p < S.Ids.Num() && !bCounts && m != S.Map; p++)
+                bCounts = HasSplit(p, m);
+            if (bCounts)
+                N++;
+        }
+        return N;
+    }
+
+    // Lowest total first; DNF last, LATE behind everyone who was in from the start. Whoever missed a map is behind
+    // everybody who missed fewer: a total without it is not comparable.
     TArray<int> OrderedRows()
     {
         TArray<int> Ord;
         if (S == nullptr)
             return Ord;
+        TArray<int> Rank;
+        TArray<int> Key;
         for (int p = 0; p < S.Ids.Num(); p++)
         {
-            int Rank = IsDnf(p) ? 2 : (IsLate(p) ? 1 : 0);
-            int Key = TotalOf(p);
+            Rank.Add((IsDnf(p) ? 2000 : (IsLate(p) ? 1000 : 0)) + MissedBy(p));
+            Key.Add(TotalOf(p));
             int At = Ord.Num();
             for (int o = 0; o < Ord.Num(); o++)
             {
                 int q = Ord[o];
-                int QRank = IsDnf(q) ? 2 : (IsLate(q) ? 1 : 0);
-                int QKey = TotalOf(q);
-                if (Rank < QRank || (Rank == QRank && Key < QKey))
+                if (Rank[p] < Rank[q] || (Rank[p] == Rank[q] && Key[p] < Key[q]))
                 {
                     At = o;
                     break;
@@ -2686,11 +4149,18 @@ class UCrSubsystem : UScriptWorldSubsystem
         return Ord;
     }
 
+    FString FinalHead(FString Reason) { return Reason == "complete" ? "Run complete" : "Run stopped"; }
+
     void QueueFinal(FString Reason)
     {
         if (S != nullptr && S.Mode == 1)
         {
             QueueFinalTeam(Reason);
+            return;
+        }
+        if (S != nullptr && S.Mode == 2)
+        {
+            TmFinal(Reason);
             return;
         }
         TArray<int> Ord = OrderedRows();
@@ -2703,25 +4173,29 @@ class UCrSubsystem : UScriptWorldSubsystem
                 break;
             }
         }
-        FString Hdr = Reason == "complete" ? "COOP RUN COMPLETE" : "COOP RUN STOPPED";
+        FString Hdr = FinalHead(Reason);
         if (Win >= 0)
-            Hdr += "|winner: " + S.Names[Win] + " " + CrTime(TotalOf(Win));
-        QueueChat(Hdr);
+            Hdr += (Reason == "complete" ? ". Winner: " : ". In front: ") + S.Names[Win] + " " + CrTime(TotalOf(Win));
+        FString Short = Win >= 0 ? (Reason == "complete" ? "Winner: " : "In front: ") + CrEll(S.Names[Win], 12) + " " + CrSplit(TotalOf(Win)) : FinalHead(Reason);
+        QueueChat(CrSay(Hdr, Short));
         if (!SettingsPage.CrChatStandings())
             return;             // chat standings off: only the header/winner line
+        TArray<FString> Parts;
         for (int i = 0; i < Ord.Num() && i < CR_PLAYERS; i++)
         {
             int p = Ord[i];
-            int Pos = i + 1;
-            FString Line = f"{Pos}" + ". " + S.Names[p] + " " + CrTime(TotalOf(p));
+            FString Line = CrI(i + 1) + ". " + CrEll(S.Names[p], 14) + " " + CrTime(TotalOf(p));
             if (IsDnf(p))
                 Line += " DNF";
             else if (IsLate(p))
-                Line += " LATE";
-            QueueChat(Line);
+                Line += " joined late";
+            else if (MissedBy(p) > 0)
+                Line += ", missed " + CrI(MissedBy(p));
+            Parts.Add(Line);
         }
         if (Ord.Num() > CR_PLAYERS)
-            QueueChat("+" + CrI(Ord.Num() - CR_PLAYERS) + " more on the board");
+            Parts.Add("+" + CrI(Ord.Num() - CR_PLAYERS) + " more");
+        QueueChat(CrSay(CrWrap("", Parts), Short));
     }
 
     // SHARED final: the team total and the best / slowest map, no winner or ranking words.
@@ -2729,9 +4203,9 @@ class UCrSubsystem : UScriptWorldSubsystem
     {
         if (S == nullptr)
             return;
-        FString Hdr = Reason == "complete" ? "COOP RUN COMPLETE" : "COOP RUN STOPPED";
-        QueueChat(Hdr);
-        QueueChat("Team total " + CrTime(TeamTotalShown()));
+        FString Hdr = FinalHead(Reason);
+        FString Short = "Total time " + CrTime(TeamTotalShown());
+        QueueChat(CrSay(Hdr + ". " + Short, Short));
         if (!SettingsPage.CrChatStandings())
             return;
         int Best = -1;
@@ -2752,8 +4226,8 @@ class UCrSubsystem : UScriptWorldSubsystem
             return;
         FString Line = "Best map " + CrShort(S.Order[Best]) + " " + CrSplit(TeamMapTime(Best));
         if (Worst != Best)
-            Line += "   Slowest map " + CrShort(S.Order[Worst]) + " " + CrSplit(TeamMapTime(Worst));
-        QueueChat(Line);
+            Line += " | Slowest map " + CrShort(S.Order[Worst]) + " " + CrSplit(TeamMapTime(Worst));
+        QueueChat(CrSay(Line, Short));
     }
 
     // ---- last run JSON (for the hub) ------------------------------------------------------------
@@ -2770,6 +4244,14 @@ class UCrSubsystem : UScriptWorldSubsystem
         FString PoolName = S.Pool == 0 ? "main" : "bside";
         J += ",\"pool\":\"" + PoolName + "\"";
         J += S.bShuffled ? ",\"shuffled\":true" : ",\"shuffled\":false";
+        if (S.Mode == 2)
+        {
+            J += ",\"team_time\":\"" + (SettingsPage.CrSharedSum() ? "sum" : "longest") + "\",\"teams\":[";
+            TArray<int> Ot = TmOrder();
+            for (int t = 0; t < Ot.Num(); t++)
+                J += (t > 0 ? "," : "") + "{\"team\":" + CrI(Ot[t]) + ",\"total_ms\":" + CrI(TmTotal(Ot[t])) + ",\"filled\":" + (TmTotalEst(Ot[t]) ? "true" : "false") + "}";
+            J += "]";
+        }
         J += ",\"maps\":[";
         for (int m = 0; m < S.Order.Num(); m++)
         {
@@ -2787,6 +4269,8 @@ class UCrSubsystem : UScriptWorldSubsystem
             int T = TotalOf(p);
             FString Ts = f"{T}";
             J += ",\"total_ms\":" + Ts;
+            if (S.Mode == 2)
+                J += ",\"team\":" + CrI(TmOf(p)) + ",\"team_from\":" + CrI(S.TeamFrom[p] + 1);
             J += IsDnf(p) ? ",\"dnf\":true" : ",\"dnf\":false";
             J += IsLate(p) ? ",\"late\":true" : ",\"late\":false";
             J += ",\"splits_ms\":[";
@@ -2810,7 +4294,12 @@ class UCrSubsystem : UScriptWorldSubsystem
         J += "]}";
         L.Json = J;
         for (int i = 0; i < ChatQ.Num(); i++)
-            L.Lines.Add(ChatQ[i]);
+        {
+            TArray<FString> Two;
+            ChatQ[i].ParseIntoArray(Two, "\t", true);
+            if (Two.Num() > 0)
+                L.Lines.Add(Two[0]);
+        }
         Gameplay::SaveGameToSlot(L, "CoopRunLastRun", 0);
     }
 
@@ -2904,6 +4393,19 @@ class UCrSubsystem : UScriptWorldSubsystem
         APlayerController PC = Gameplay::GetPlayerController(0);
         if (PC == nullptr)
             return;
+        FVector2D VS = WidgetLayout::GetViewportSize();
+        if (Menu != nullptr && (Math::Abs(VS.X - MenuView.X) >= 1.0 || Math::Abs(VS.Y - MenuView.Y) >= 1.0))
+        {
+            Menu.RemoveFromParent();    // the window has another size: place the menu again
+            Menu = nullptr;
+            if (TeamsPage != nullptr)
+                TeamsPage.RemoveFromParent();
+            TeamsPage = nullptr;
+            TpLabel.Empty();
+            TpValue.Empty();
+            SettingsPage.CrPlace();
+        }
+        bStopArmed = false;
         SettingsPage.CrEnsure(PC);      // builds the page once (needs a player controller)
         if (Menu == nullptr)
             BuildMenu(PC);
@@ -2913,20 +4415,73 @@ class UCrSubsystem : UScriptWorldSubsystem
         if (bMenuOpen)
             RefreshMenu();
         else
-            SettingsPage.CrClose();     // the page never outlives the menu
+            SettingsPage.CrClose();     // the pages never outlive the menu
+        if (!bMenuOpen)
+            TpClose();
     }
 
     // Vertical spot of one selectable menu row (0-based). The gaps hold the section separators;
     // 4 sections (spec MENU ORDER): mode + timer / the four run types / tracking / settings.
     float MenuRowTop(int Sel)
     {
-        if (Sel < 2)
-            return float(54 + Sel * 26);             // MODE, TIMER
+        if (Sel < 4)
+            return float(56 + Sel * 26);             // MODE, TEAM TIME, TEAMS, TIMER
         if (Sel < 6)
-            return float(116 + (Sel - 2) * 26);      // the four run types
-        if (Sel < 8)
-            return float(230 + (Sel - 6) * 26);      // START TRACKING, STOP RUN
-        return float(292);                          // SETTINGS
+            return float(170 + (Sel - 4) * 26);      // MAPS, START RUN
+        return float(232);                          // SETTINGS
+    }
+
+    // Rows that mean nothing in the chosen mode are grey and skipped.
+    bool MenuRowOn(int Sel)
+    {
+        if (Sel == 1)
+            return ModeSel != 0;
+        if (Sel == 2)
+            return ModeSel == 2;
+        return true;
+    }
+
+    FString ModeName(int M) { return M == 0 ? "Versus" : (M == 1 ? "Shared" : "Teams"); }
+
+    // What the MAPS row can be: 0 main, 1 B-sides, 2 main shuffled, 3 B-sides shuffled, 4 the host loads the maps.
+    int MapsSel = 0;
+
+    FString MapsName(int M)
+    {
+        if (M == 4)
+            return "I pick each map";
+        return CategoryName(M % 2, M >= 2);
+    }
+
+    // One plain sentence about the selected row.
+    FString MenuHint(int Sel)
+    {
+        bool bOn = S != nullptr && S.bActive;
+        if (bOn && (Sel == 0 || Sel == 3 || Sel == 4 || (Sel == 1 && S.Mode == 2)))
+            return "Can be changed after this run.";
+        if (Sel == 0)
+        {
+            if (ModeSel == 0)
+                return "Everyone for themselves. Lowest total time wins.";
+            if (ModeSel == 1)
+                return "Everyone is one team with one total time.";
+            return "Teams race each other. Lowest team total wins.";
+        }
+        if (Sel == 1)
+            return SettingsPage.CrSharedSum() ? "Each map counts everyone's time added together." : "Each map counts the slowest player's time.";
+        if (Sel == 2)
+            return bOn ? "Put a player who joined late in a team." : "How many teams, how big, who is in which.";
+        if (Sel == 3)
+            return TimingSel == 0 ? "The clock runs on: restarts cost you time." : "Only your finish time counts, restarts are free.";
+        if (Sel == 4)
+            return MapsSel == 4 ? "You load the maps, the mod keeps the times." : "The next map loads when everyone has finished.";
+        if (Sel == 5)
+        {
+            if (bOn)
+                return bStopArmed ? "Press F8 again to stop the run." : "Ends the run and shows the result.";
+            return MapsSel == 4 ? "Starts keeping times on the map you are on." : "Takes everyone to map 1, then counts down.";
+        }
+        return "Countdown, lobby size, chat, board and keys.";
     }
 
     void BuildMenu(APlayerController PC)
@@ -2935,28 +4490,30 @@ class UCrSubsystem : UScriptWorldSubsystem
         float64 Sc = WidgetLayout::GetViewportScale();
         if (Sc <= 0.01)
             Sc = 1.0;
-        float64 W = 540.0;
-        float64 H = 340.0;
-        float64 X = (VS.X / Sc - W) * 0.5;
-        float64 Y = (VS.Y / Sc - H) * 0.5;
+        float64 W = 640.0;
+        float64 H = 316.0;
         Menu = Cast<UCrPanel>(WidgetBlueprint::CreateWidget(TSubclassOf<UUserWidget>(UCrPanel::StaticClass()), PC));
         if (Menu == nullptr)
             return;
-        Menu.Build(float(X), float(Y), float(W), float(H), 0, 16, 12, 26.0);
+        MenuView = VS;
+        Menu.bGameFont = true;
+        MLabel.Empty();
+        MValue.Empty();
+        Menu.Build(float((VS.X / Sc - W) * 0.5), float((VS.Y / Sc - H) * 0.5), float(W), float(H), 0, 16, 12, 26.0);
         Menu.SetLine(Menu.Title, "COOP RUN", CrGold());
-        Menu.SetLine(Menu.Footer, SettingsPage.CrMenuFooter(), CrGrey());
-        MStatus = Menu.AddText("", 10, CrGrey(), 12, 30);
-        // Fixed columns: labels left at 16, values in their own column at 300 (never overlapping).
+        MStatus = Menu.AddText("", 10, CrGrey(), 16, 32);
+        // Fixed columns: labels left at 16, values in their own column (never overlapping).
         for (int r = 0; r < CR_MENU_ROWS; r++)
         {
             float YR = MenuRowTop(r);
             MLabel.Add(Menu.AddText("", 11, CrWhite(), 16, YR));
-            MValue.Add(Menu.AddText("", 11, CrGrey(), 300, YR));
+            MValue.Add(Menu.AddText("", 11, CrGrey(), 240, YR));
         }
-        // thin separator lines between the four sections (mode + timer / runs / tracking / settings)
-        Menu.AddRect(FLinearColor(1, 1, 1, 0.10), 16, 108, float(W) - 32, 1);
-        Menu.AddRect(FLinearColor(1, 1, 1, 0.10), 16, 222, float(W) - 32, 1);
-        Menu.AddRect(FLinearColor(1, 1, 1, 0.10), 16, 284, float(W) - 32, 1);
+        // thin lines between the three sections: how you play / the run / settings
+        Menu.AddRect(FLinearColor(1, 1, 1, 0.10), 16, 162, float(W) - 32, 1);
+        Menu.AddRect(FLinearColor(1, 1, 1, 0.10), 16, 224, float(W) - 32, 1);
+        Menu.AddRect(FLinearColor(1, 1, 1, 0.10), 16, 260, float(W) - 32, 1);
+        MHint = Menu.AddText("", 10, CrWhite(), 16, 269);
         MHover = Menu.AddRect(FLinearColor(0.45, 0.80, 0.85, 0.14), 8, 50, float(W) - 16, 24);
         MHover.SetVisibility(ESlateVisibility::Collapsed);
         Menu.AddToViewport(70);
@@ -2966,14 +4523,21 @@ class UCrSubsystem : UScriptWorldSubsystem
     FString MenuState()
     {
         if (S == nullptr || S.Order.Num() == 0)
-            return "no run";
-        FString Mode = S.bManual ? "MANUAL" : ((S.Pool == 0 ? "MAIN" : "B-SIDE") + (S.bShuffled ? " SHUF" : ""));
+            return "No run yet";
         int N = S.Order.Num();
         int At = S.Map + 1;
-        FString Count = f"{At}/{N}";
-        if (S.Map < 0 || S.Map >= N)
-            Count = f"-/{N}";
-        return (S.bActive ? Mode + "  " + Count : "last  " + Mode + "  " + Count);
+        FString Out = (S.bActive ? "Running: " : "Last run: ") + ModeName(S.Mode) + ", ";
+        if (S.bManual)
+            return Out + f"map {At}";
+        Out += CategoryName(S.Pool, S.bShuffled);
+        return At > 0 ? Out + f", map {At} of {N}" : Out;
+    }
+
+    void MenuRow(int R, FString Label, FString Value, FLinearColor VC)
+    {
+        bool bUse = MenuRowOn(R);
+        Menu.SetLine(MLabel[R], Label, !bUse ? CrDim() : (R == MenuSel ? CrAccent() : CrWhite()));
+        Menu.SetLine(MValue[R], bUse ? Value : "-", bUse ? VC : CrDim());
     }
 
     void RefreshMenu()
@@ -2981,36 +4545,31 @@ class UCrSubsystem : UScriptWorldSubsystem
         if (Menu == nullptr)
             return;
         bool bOn = S != nullptr && S.bActive;
-        // small status line at the top: the current (or last) run and its map
+        while (!MenuRowOn(MenuSel))
+            MenuSel--;
         Menu.SetLine(MStatus, MenuState(), bOn ? CrAccent() : CrGrey());
-        // section 1: mode and timer (chosen before a run, locked while one is active)
-        Menu.SetLine(MLabel[0], bOn ? "MODE (LOCKED)" : "MODE", bOn ? CrGrey() : CrWhite());
-        Menu.SetLine(MValue[0], ModeSel == 0 ? "VS" : "SHARED", ModeSel == 0 ? CrGrey() : CrGold());
-        Menu.SetLine(MLabel[1], bOn ? "TIMER (LOCKED)" : "TIMER", bOn ? CrGrey() : CrWhite());
-        Menu.SetLine(MValue[1], TimingSel == 0 ? "SPEEDRUN" : "LEVEL TIMES", TimingSel == 0 ? CrGrey() : CrGold());
-        // section 2: the four run types
-        Menu.SetLine(MLabel[2], "MAIN RUN", CrWhite());
-        Menu.SetLine(MValue[2], "auto, in order", CrGrey());
-        Menu.SetLine(MLabel[3], "B-SIDE RUN", CrWhite());
-        Menu.SetLine(MValue[3], "auto, in order", CrGrey());
-        Menu.SetLine(MLabel[4], "SHUFFLED MAIN", CrWhite());
-        Menu.SetLine(MValue[4], "auto, random", CrGrey());
-        Menu.SetLine(MLabel[5], "SHUFFLED B-SIDE", CrWhite());
-        Menu.SetLine(MValue[5], "auto, random", CrGrey());
-        // section 3: tracking
-        Menu.SetLine(MLabel[6], "START TRACKING", CrWhite());
-        Menu.SetLine(MValue[6], "manual mode", CrGrey());
-        Menu.SetLine(MLabel[7], "STOP RUN", bOn ? CrWhite() : CrGrey());
-        Menu.SetLine(MValue[7], "final standings", CrGrey());
-        // section 4: settings
-        Menu.SetLine(MLabel[8], "SETTINGS", CrWhite());
-        Menu.SetLine(MValue[8], "keys + options", CrGrey());
+        FLinearColor VC = bOn ? CrGrey() : CrGold();        // grey = fixed until the run is over
+        MenuRow(0, "MODE", ModeName(ModeSel), VC);
+        MenuRow(1, "TEAM TIME", SettingsPage.CrSharedSum() ? "Added together" : "Slowest player", bOn && S.Mode == 2 ? CrGrey() : CrGold());
+        MenuRow(2, "TEAMS", TmMenuText(), CrGold());
+        MenuRow(3, "TIMER", TimingSel == 0 ? "Speedrun" : "Level times", VC);
+        MenuRow(4, "MAPS", MapsName(bOn ? RunMaps() : MapsSel), VC);
+        MenuRow(5, bOn ? "STOP RUN" : "START RUN", "", CrGrey());
+        MenuRow(6, "SETTINGS", "", CrGrey());
+        Menu.SetLine(MHint, MenuNote != "" ? MenuNote : MenuHint(MenuSel), MenuNote != "" ? CrGold() : CrWhite());
         Menu.SetLine(Menu.Footer, SettingsPage.CrMenuFooter(), CrGrey());
         if (MHover != nullptr)
         {
             Cast<UCanvasPanelSlot>(MHover.Slot).SetPosition(FVector2D(8, MenuRowTop(MenuSel) - 4));
             MHover.SetVisibility(ESlateVisibility::HitTestInvisible);
         }
+    }
+
+    int RunMaps()
+    {
+        if (S == nullptr || S.Order.Num() == 0)
+            return MapsSel;
+        return S.bManual ? 4 : S.Pool + (S.bShuffled ? 2 : 0);
     }
 
     UFUNCTION()
@@ -3021,6 +4580,13 @@ class UCrSubsystem : UScriptWorldSubsystem
         APlayerController PC = Gameplay::GetPlayerController(0);
         if (PC == nullptr)
             return;
+        // a page takes the place of the menu, it does not lie on top of it
+        Menu.SetVisibility(bTeamsOpen || SettingsPage.CrIsOpen() ? ESlateVisibility::Collapsed : ESlateVisibility::HitTestInvisible);
+        if (bTeamsOpen)
+        {
+            TpPoll(PC);
+            return;
+        }
         if (SettingsPage.CrIsOpen())
         {
             // reuses the menu's own edge states: no double trigger when the page closes
@@ -3031,16 +4597,30 @@ class UCrSubsystem : UScriptWorldSubsystem
         // separators are never rows: Up/Down only walk the CR_MENU_ROWS selectable rows
         if (KeyEdge(PC, EKeys::Down, bKeyDown))
         {
-            MenuSel++;
-            if (MenuSel >= CR_MENU_ROWS)
-                MenuSel = 0;
+            bStopArmed = false;
+            do
+            {
+                MenuSel = MenuSel + 1 >= CR_MENU_ROWS ? 0 : MenuSel + 1;
+            } while (!MenuRowOn(MenuSel));
             RefreshMenu();
         }
         if (KeyEdge(PC, EKeys::Up, bKeyUp))
         {
-            MenuSel--;
-            if (MenuSel < 0)
-                MenuSel = CR_MENU_ROWS - 1;
+            bStopArmed = false;
+            do
+            {
+                MenuSel = MenuSel <= 0 ? CR_MENU_ROWS - 1 : MenuSel - 1;
+            } while (!MenuRowOn(MenuSel));
+            RefreshMenu();
+        }
+        if (MenuNote != "" && Gameplay::GetRealTimeSeconds() > MenuNoteAt)
+        {
+            MenuNote = "";
+            RefreshMenu();
+        }
+        if (bStopArmed && Gameplay::GetRealTimeSeconds() > StopArmedAt + 4.0)
+        {
+            bStopArmed = false;
             RefreshMenu();
         }
         if (KeyEdge(PC, EKeys::F8, bKeyF8))
@@ -3049,26 +4629,52 @@ class UCrSubsystem : UScriptWorldSubsystem
 
     void MenuAction(int Row)
     {
+        bool bOn = S != nullptr && S.bActive;
         if (Row == 0)
             ToggleMode();
         else if (Row == 1)
-            ToggleTimer();
-        else if (Row == 2)
-            StartRun(0, false);
-        else if (Row == 3)
-            StartRun(1, false);
-        else if (Row == 4)
-            StartRun(0, true);
-        else if (Row == 5)
-            StartRun(1, true);
-        else if (Row == 6)
-            StartManual();
-        else if (Row == 7)
-            StopRun();
-        else if (Row == 8)
         {
-            SettingsPage.CrOpen();
+            if (!bOn || S.Mode != 2)
+                SettingsPage.CrToggleSum();
+            TmRev++;
         }
+        else if (Row == 2)
+            TpOpen();
+        else if (Row == 3)
+            ToggleTimer();
+        else if (Row == 4 && !bOn)
+        {
+            MapsSel = MapsSel >= 4 ? 0 : MapsSel + 1;
+            SaveMenuPicks();
+        }
+        else if (Row == 5 && bOn)
+        {
+            // twice, so that a second press on START RUN never ends the run
+            if (!bStopArmed)
+            {
+                bStopArmed = true;
+                StopArmedAt = Gameplay::GetRealTimeSeconds();
+            }
+            else
+            {
+                bStopArmed = false;
+                StopRun();
+            }
+        }
+        else if (Row == 5 && Gameplay::GetRealTimeSeconds() > RunEndedAt + 2.0)
+        {
+            if (MapsSel == 4)
+                StartManual();
+            else
+                StartRun(MapsSel % 2, MapsSel >= 2);
+            if (S != nullptr && S.bActive && bMenuOpen)
+            {
+                ToggleMenu();           // out of the way for the run
+                return;
+            }
+        }
+        else if (Row == 6)
+            SettingsPage.CrOpen();
         RefreshMenu();
     }
 
@@ -3081,11 +4687,7 @@ class UCrSubsystem : UScriptWorldSubsystem
             return;
         }
         TimingSel = TimingSel == 0 ? 1 : 0;
-        if (S != nullptr)
-        {
-            S.Timing = TimingSel;
-            SaveSession();
-        }
+        SaveMenuPicks();
         CrLog("MENU timer " + (TimingSel == 0 ? "SPEEDRUN" : "LEVEL TIMES"));
     }
 
@@ -3098,13 +4700,9 @@ class UCrSubsystem : UScriptWorldSubsystem
             CrLog("MENU mode locked: run active");
             return;
         }
-        ModeSel = ModeSel == 0 ? 1 : 0;
-        if (S != nullptr)
-        {
-            S.Mode = ModeSel;
-            SaveSession();
-        }
-        CrLog("MENU mode " + (ModeSel == 0 ? "VS" : "SHARED"));
+        ModeSel = ModeSel >= 2 ? 0 : ModeSel + 1;
+        SaveMenuPicks();
+        CrLog("MENU mode " + (ModeSel == 0 ? "VS" : (ModeSel == 1 ? "SHARED" : "TEAMS")));
     }
 
     // ---- leaderboard (F9): one small panel per player, 2 rows of 4 ------------------------------
@@ -3129,7 +4727,7 @@ class UCrSubsystem : UScriptWorldSubsystem
             TeamBar.SetVisibility(ESlateVisibility::Collapsed);
     }
 
-    // Which board: 0 VERSUS panels, 1 SHARED table, 2 one list of players (more than CR_PLAYERS, both modes).
+    // Which board: 0 VERSUS panels, 1 SHARED table, 2 one list of players (VERSUS from 5, SHARED from 9).
     // The run's map names, worked out once: the boards ask for them five times a second.
     TArray<FString> NameKeys;
     TArray<FString> NameVals;
@@ -3149,12 +4747,16 @@ class UCrSubsystem : UScriptWorldSubsystem
         return NameVals[M];
     }
 
+    int PanelMaps = 0;              // map rows in each VERSUS panel
+
     int BoardKind()
     {
         if (S == nullptr)
             return 0;
-        if (S.Ids.Num() > CR_PLAYERS)
-            return 2;
+        if (S.Mode == 2)
+            return 3;
+        if (S.Ids.Num() > (S.Mode == 1 ? CR_PLAYERS : 4))
+            return 2;                // a panel per player would cover the whole screen
         return S.Mode == 1 ? 1 : 0;
     }
 
@@ -3170,19 +4772,31 @@ class UCrSubsystem : UScriptWorldSubsystem
                 NPNow = CR_PLAYERS;
             MapsNow = S.Order.Num();
         }
+        if (ModeNow == 0 && S != nullptr)
+            MapsNow = Math::Clamp(S.Order.Num(), 1, CR_MAXMAPS);
         if (ModeNow == 2)
         {
             NPNow = S.Ids.Num();
             if (NPNow > CR_BIGMAX)
                 NPNow = CR_BIGMAX;
         }
-        bool bSame = BoardPanelSize == SettingsPage.CrBoardSize() && BoardPanelMode == ModeNow;
+        if (ModeNow == 3)
+        {
+            NPNow = TmCols().Num() * 100 + TmBoardPlayers();
+            MapsNow = S.Order.Num();
+        }
+        FVector2D VS = WidgetLayout::GetViewportSize();
+        bool bView = Math::Abs(VS.X - BoardView.X) < 1.0 && Math::Abs(VS.Y - BoardView.Y) < 1.0;
+        bool bSame = bView && BoardPanelSize == SettingsPage.CrBoardSize() && BoardPanelMode == ModeNow;
         // SHARED is one panel whose shape (player columns, map rows) must match the run
-        bool bHave = ModeNow != 0 ? (TeamBar != nullptr && TeamBarPlayers == NPNow && TeamBarMaps == MapsNow) : BoardPanels.Num() > 0;
+        bool bHave = ModeNow != 0 ? (TeamBar != nullptr && TeamBarPlayers == NPNow && TeamBarMaps == MapsNow) : (BoardPanels.Num() > 0 && PanelMaps == MapsNow);
         if (bSame && bHave)
             return;
         HideBoard();                // the mode, the size or the SHARED shape changed: rebuild at the new geometry
+        for (int p = 0; p < BoardPanels.Num(); p++)
+            BoardPanels[p].RemoveFromParent();
         BoardPanels.Empty();
+        BoardView = VS;
         if (TeamBar != nullptr)
         {
             TeamBar.RemoveFromParent();      // the old widget is replaced, not stacked under the new one
@@ -3194,7 +4808,6 @@ class UCrSubsystem : UScriptWorldSubsystem
         APlayerController PC = Gameplay::GetPlayerController(0);
         if (PC == nullptr)
             return;
-        FVector2D VS = WidgetLayout::GetViewportSize();
         float64 Sc = WidgetLayout::GetViewportScale();
         if (Sc <= 0.01)
             Sc = 1.0;
@@ -3214,27 +4827,31 @@ class UCrSubsystem : UScriptWorldSubsystem
             BuildBigBoard(PC, VW, VH, Margin, NPNow, bCompact);
             return;
         }
+        if (ModeNow == 3)
+        {
+            BuildTeamsBoard(PC, VW, VH, Margin, NPNow, MapsNow, bCompact);
+            return;
+        }
         float64 PW = (VW - Margin * 2.0 - Gap * 3.0) / 4.0;
         float64 Top = Margin;
         // Panel height follows its content (rows + footer below the last row, nothing overlapping);
-        // the row step shrinks only when two panel rows would not fit the screen height.
+        // the row step shrinks only when a long run would not fit the screen height.
         float64 Step = bCompact ? 10.0 : 13.0;
-        float64 MaxPH = (VH - Top - Margin - Gap) / 2.0;
+        float64 MaxPH = VH - Top - Margin;
         if (MaxPH > 160.0)
-            Step = Math::Clamp((MaxPH - 56.0) / CR_MAXMAPS, 9.0, Step);
-        float64 PH = 30.0 + CR_MAXMAPS * Step + 26.0;
-        for (int p = 0; p < CR_PLAYERS; p++)
+            Step = Math::Clamp((MaxPH - 56.0) / float64(MapsNow), 9.0, Step);
+        float64 PH = 30.0 + float64(MapsNow) * Step + 26.0;
+        PanelMaps = MapsNow;
+        for (int p = 0; p < 4; p++)
         {
-            int Col = p % 4;
-            int RowI = Math::FloorToInt(float64(p) / 4.0);
-            float64 X = Margin + Col * (PW + Gap);
-            float64 Y = Top + RowI * (PH + Gap);
+            float64 X = Margin + float64(p) * (PW + Gap);
+            float64 Y = Top;
             UCrPanel P = Cast<UCrPanel>(WidgetBlueprint::CreateWidget(TSubclassOf<UUserWidget>(UCrPanel::StaticClass()), PC));
             if (P == nullptr)
                 continue;
-            P.Build(float(X), float(Y), float(PW), float(PH), CR_MAXMAPS,
+            P.Build(float(X), float(Y), float(PW), float(PH), MapsNow,
                 bCompact ? 12 : 13, bCompact ? 8 : 10, float(Step));
-            P.BuildGrid(CR_MAXMAPS, 1, float(PW * 0.56), float(PW * 0.44 - 6.0), float(Step), bCompact ? 8 : 10, float(PW));
+            P.BuildGrid(MapsNow, 1, float(PW * 0.56), float(PW * 0.44 - 6.0), float(Step), bCompact ? 8 : 10, float(PW));
             P.AddToViewport(65);
             P.SetVisibility(ESlateVisibility::Collapsed);
             BoardPanels.Add(P);
@@ -3274,7 +4891,7 @@ class UCrSubsystem : UScriptWorldSubsystem
         if (Maps > 0 && Maps < Vis)
             Vis = Maps;
         int NumRows = Vis + 2;                       // header + map window + total
-        float64 CharPx = float64(RowSize) * 1.1;
+        float64 CharPx = float64(RowSize) * 0.80;
         float64 LabPx = float64(LabW) * CharPx + 8.0;
         // player columns: default 9 characters (fits a time), wider for a long name up to 12, then cut with ...
         int ColW = 9;
@@ -3319,7 +4936,7 @@ class UCrSubsystem : UScriptWorldSubsystem
         TeamBarLabW = LabW;
     }
 
-    // More than 8 players: one list on the side, a row per player with this map's time and the total.
+    // Many players: one list on the side, a row per player with this map's time and the total.
     void BuildBigBoard(APlayerController PC, float64 VW, float64 VH, float64 Margin, int NP, bool bCompact)
     {
         int RowSize = bCompact ? 9 : 10;
@@ -3330,7 +4947,7 @@ class UCrSubsystem : UScriptWorldSubsystem
             Step = Fit;
         if (Step < 14.0)
             RowSize = 8;
-        float64 CharPx = float64(RowSize) * 1.1;
+        float64 CharPx = float64(RowSize) * 0.80;
         float64 LabPx = 20.0 * CharPx + 8.0;
         float64 ColPx = 9.0 * CharPx + 16.0;
         float64 W = 34.0 + LabPx + ColPx * 2.0;
@@ -3400,7 +5017,7 @@ class UCrSubsystem : UScriptWorldSubsystem
                 C = CrRed();
             else if (bLive)
                 C = CrAccent();
-            FString Tail = IsDnf(p) ? " DNF" : (IsLate(p) ? " LATE" : "");
+            FString Tail = IsDnf(p) ? " DNF" : (IsLate(p) ? " LATE" : (!bTeam && MissedBy(p) > 0 ? " -" + CrI(MissedBy(p)) : ""));
             TeamBar.SetLine(TeamBar.Rows[1 + r], CrEll(Nm, 20 - Tail.Len()) + Tail, C);
             TeamBar.SetCell(1 + r, 0, Ms > 0 ? CrSplit(Ms) : "--", C);
             TeamBar.SetCell(1 + r, 1, CrTime(TotalOf(p)), C);
@@ -3421,6 +5038,11 @@ class UCrSubsystem : UScriptWorldSubsystem
             DrawBigBoard();
             return;
         }
+        if (S.Mode == 2)
+        {
+            DrawTeamsBoard();
+            return;
+        }
         if (S.Mode == 1)
         {
             DrawTeamBoard();        // one board, one team total: no per-player panels
@@ -3436,7 +5058,7 @@ class UCrSubsystem : UScriptWorldSubsystem
             if (p >= BoardPanels.Num())
                 break;
             UCrPanel P = BoardPanels[p];
-            if (P == nullptr || P.Rows.Num() < CR_MAXMAPS)
+            if (P == nullptr || P.Rows.Num() < PanelMaps)
                 continue;
             if (p >= N)
             {
@@ -3450,9 +5072,9 @@ class UCrSubsystem : UScriptWorldSubsystem
                 Flags = "  DNF";
             else if (IsLate(p))
                 Flags = "  LATE";
-            FString ModeTag = S.Timing == 1 ? "  TIMER LEVEL TIMES" : "";
+            FString ModeTag = S.Timing == 1 ? "  LEVEL TIMES" : "";
             P.SetLine(P.Title, Nm + Flags + ModeTag, IsDnf(p) ? CrRed() : CrGold());
-            for (int m = 0; m < CR_MAXMAPS; m++)
+            for (int m = 0; m < PanelMaps; m++)
             {
                 if (m >= S.Order.Num())
                 {
@@ -3520,7 +5142,7 @@ class UCrSubsystem : UScriptWorldSubsystem
             if (First > Count - TeamBarVis)
                 First = Count - TeamBarVis;
         }
-        FString Tag = S.Timing == 1 ? "  TIMER LEVEL TIMES" : "";
+        FString Tag = S.Timing == 1 ? "  LEVEL TIMES" : "";
         if (S.bActive)
             Tag += "  MAP " + CrI(Cur >= 0 ? Cur + 1 : 0) + "/" + CrI(Count);
         TeamBar.SetLine(TeamBar.Title, "SHARED TEAM" + Tag, CrGold());

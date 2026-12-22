@@ -15,7 +15,7 @@ function Resolve-GameRoot([string]$P) {
 function Find-Game([string]$Rel) {
     $saved = Join-Path $Rel 'game-path.txt'          # remembered location (or put the game folder here yourself)
     if (-not $env:SP_FORCE_MANUAL -and (Test-Path $saved)) {
-        $g = Resolve-GameRoot (Get-Content $saved -Raw)
+        $g = Resolve-GameRoot (Get-Content $saved -Raw -Encoding UTF8)
         if ($g) { return $g }
     }
     $steam = @()
@@ -29,13 +29,13 @@ function Find-Game([string]$Rel) {
         $libs += $s
         $vdf = "$s\steamapps\libraryfolders.vdf"
         if (Test-Path $vdf) {
-            foreach ($m in [regex]::Matches((Get-Content $vdf -Raw), '"path"\s+"([^"]+)"')) { $libs += ($m.Groups[1].Value -replace '\\\\', '\') }
+            foreach ($m in [regex]::Matches((Get-Content $vdf -Raw -Encoding UTF8), '"path"\s+"([^"]+)"')) { $libs += ($m.Groups[1].Value -replace '\\\\', '\') }
         }
     }
     foreach ($l in ($libs | Select-Object -Unique)) {
         $acf = "$l\steamapps\appmanifest_4131730.acf"
         if (Test-Path $acf) {
-            $m = [regex]::Match((Get-Content $acf -Raw), '"installdir"\s+"([^"]+)"')
+            $m = [regex]::Match((Get-Content $acf -Raw -Encoding UTF8), '"installdir"\s+"([^"]+)"')
             $dir = if ($m.Success) { $m.Groups[1].Value } else { 'VHOLUME' }
             $g = "$l\steamapps\common\$dir"
             if (Test-Path "$g\VHOLUME\Binaries\Win64") { return $g }
@@ -55,7 +55,7 @@ function Find-Game([string]$Rel) {
             } catch { }
         }
         $g = Resolve-GameRoot $a
-        if ($g) { Set-Content $saved $g -Encoding ASCII; Write-Host "Using $g"; return $g }
+        if ($g) { Set-Content $saved $g -Encoding UTF8; Write-Host "Using $g"; return $g }
         Write-Host 'That does not look like a VHOLUME install (expected VHOLUME\Binaries\Win64 inside it). Try again.'
     }
     throw 'VHOLUME was not found. Run this again and point it at the game folder.'

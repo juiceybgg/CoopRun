@@ -1,5 +1,5 @@
 ﻿# VHOLUME mod installer (shared by all mods; every mod folder carries an identical copy).
-# installer-version: 3
+# installer-version: 4
 #   Install : add this mod, then rebuild the game's script file with every installed mod compiled together.
 #   Remove  : take this mod out, rebuild with the others (or put the original file back if none are left).
 #   Check   : build + verify with this mod added, but leave the game exactly as it was (use after a game update).
@@ -77,13 +77,20 @@ function Has-Mod($p) {
 # Is this really the game's original script file? (#31) Another mod may already have changed it: InfiniRace
 # patches the whole file in place, and other mods could too. Refuse if another known mod's code is in it, or if
 # it is not the original SHA-256 we know for this Steam build. Only then may it be saved as the original.
-function Known-Stock([string]$b) {
-    switch ($b) {
-        '26877153' { return '0172A3A8ED284EDDBFD82505B4B36566012A5D8E2B70FA557DD859D13A5B666D' }
-        '27187938' { return '3C0AF25115F0D555BCDE0D806894FC5DBBAC073FB049EF5BC2C10E6B38A7EDA4' }
-        '27527208' { return '4A293D83A9883496F62F0B1372A01F3FCCA62FBE24EC245E0A838EE1B8ADBC66' }
-    }
-    ''
+$KnownStock = @{
+    '26877153' = '0172A3A8ED284EDDBFD82505B4B36566012A5D8E2B70FA557DD859D13A5B666D'
+    '27187938' = '3C0AF25115F0D555BCDE0D806894FC5DBBAC073FB049EF5BC2C10E6B38A7EDA4'
+    '27527208' = '4A293D83A9883496F62F0B1372A01F3FCCA62FBE24EC245E0A838EE1B8ADBC66'
+}
+function Known-Stock([string]$b) { if ($KnownStock.ContainsKey($b)) { $KnownStock[$b] } else { '' } }
+# The original of another game version: someone went back to an older VHOLUME by hand, and Steam's build number does not
+# follow that. Known by its hash, or because it was the saved original before.
+function Is-Original([string]$p) {
+    $s = Sha $p
+    if ($KnownStock.Values -contains $s) { return $true }
+    if (Has-Mod $p) { return $false }
+    foreach ($f in (Get-ChildItem "$stockDir\old" -Filter *.Cache -ErrorAction SilentlyContinue)) { if ((Sha $f.FullName) -eq $s) { return $true } }
+    $false
 }
 # (#34) Small .cmd files the mods' menus can start (the game finds them in its own Saved folder):
 # Remove-<Mod>.cmd takes that mod out, Reset-Game.cmd takes all of ours out. Both wait for VHOLUME to close first.
@@ -112,6 +119,7 @@ function Foreign-Name([string]$p) {
 # original (Steam's own verify puts it back), or cancel. The kept file can come back on RESTORE.
 # $Saved: our own saved copy of the original for this build (then no Steam verify is needed).
 function Resolve-Original([string]$p, [string]$b, [string]$Saved = '') {
+    if (Is-Original $p) { return }
     $foreign = Foreign-Name $p
     $k = Known-Stock $b
     if (-not $k -and $Saved) { $k = Sha $Saved }
@@ -217,7 +225,7 @@ try {
     }
     else {
         if (Has-Mod $live) { throw 'The installed script file is a modded file this installer did not make. Run RESTORE.cmd of the mod that made it (or Steam > Verify integrity of game files), then try again.' }
-        if ($buildId -ne 'unknown' -and $state.stockBuildId -eq $buildId) {
+        if ($buildId -ne 'unknown' -and $state.stockBuildId -eq $buildId -and -not (Is-Original $live)) {
             # (#32) same game build, file changed by something else (another mod): offer to keep it and go
             # back to the original we saved. Only continues once the live file is that original again.
             Backup-File $live 'changed-by-other'
@@ -242,7 +250,10 @@ try {
     $isReg = $registered -contains $ModName
     if ($Action -eq 'Reset') {
         # (#34) every mod of ours out, the original game file back (the saved copy; Steam's verify if it is missing)
+        Copy-Item $live $before -Force
         $touched = $true
+        $allNames = @($registered) + $ModName | Select-Object -Unique
+        Clear-Staged
         if (Test-Path $stock) { Copy-Item $stock $live -Force } else { Get-SteamOriginal $live (Known-Stock $buildId) (Sha $live) }
         foreach ($d in (Get-ChildItem $modsDir -Directory -ErrorAction SilentlyContinue)) {
             Remove-Item (Join-Path $launchDir "Remove-$($d.Name).cmd") -Force -ErrorAction SilentlyContinue
@@ -261,6 +272,16 @@ try {
         $Action = 'Install'
     }
     if ($Action -eq 'Remove' -and -not $isReg) {
+        if (-not $installedNow -and (Sha $live) -ne $state.stockSha -and (Has-Mod $live) -and -not $registered.Count) {
+            # an install that was cut off half way: it left the game's own compile result behind
+            Copy-Item $live $before -Force
+            $touched = $true
+            $allNames = @($ModName)
+            Clear-Staged
+            Copy-Item $stock $live -Force
+            Write-Host "$ModName was only half installed. The original game script file is back."
+            $result = 'REMOVED'; return
+        }
         Write-Host "$ModName is not installed."
         $result = 'NOT INSTALLED'; return
     }
@@ -275,6 +296,7 @@ try {
     if ($set.Count -eq 0) {
         # Nothing left: the original file goes back.
         $touched = $true
+        Clear-Staged
         Copy-Item $stock $live -Force
         $newMerged = ''
     }

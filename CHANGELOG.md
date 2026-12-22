@@ -1,5 +1,23 @@
 # CoopRun changelog
 
+## 0.5.0 (2026-12-22)
+
+Still an early alpha test. Tested offline with bots, up to 10 players and 4 teams, not in a full lobby yet.
+
+- New mode, Teams: 2 to 4 teams race each other, for example 2v2 or 2v2v2. Players type `team 1` in chat to pick, or the host sets or shuffles the teams. Uneven teams, late joiners and players leaving are handled.
+- The menu is reorganised: mode, team time, timer and maps each have one row with plain names, and START RUN and STOP RUN are one button.
+- Messages now come from the host as normal chat, so everyone sees them pop up. They are shorter, too.
+- The Shared time setting is now called Team time. It is in the menu and works for Shared and Teams.
+- Versus with more than 4 players shows one small list of standings instead of a panel per player that covered the screen.
+- Menus and boards use one font, long names fit better, and nothing runs out of its box any more.
+- Fixed: in Versus, a player who missed a map could lead or win with the lower total. Whoever missed fewer maps is in front now.
+- Fixed: a reset late in a lap could count as a finished lap.
+- Fixed: stopping a run and starting the next one right away dropped the rest of the results from chat.
+- Fixed: during the countdown, chat could show a place and a time as the name of the host.
+- Fixed: on lap maps, the times of everyone except the host were up to 0.1 seconds too short.
+- Fixed: the board stayed in the wrong place when the size of the game window changed.
+- Installer: RESTORE now also undoes an install that was cut off half way, going back to an older game version by hand is recognised, a failed download of a newer version no longer carries on with the old one, and game folders with accented letters are found.
+
 ## 0.4.0 (2026-12-22)
 
 Still an early alpha test. Fixes from a full run with 8 players. Tested offline, not in a full lobby yet.
