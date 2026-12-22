@@ -46,6 +46,10 @@ class AVholumeLevelGameState : AGameStateBase
     UFUNCTION()
     void SetPlayerFrozen(int64 PlayerId, bool bFrozen) {}
 
+    // Host: true once that player's own game has answered the last freeze or unfreeze.
+    UFUNCTION()
+    bool IsPlayerFrozenConfirmed(int64 PlayerId) { return false; }
+
     UFUNCTION()
     void RestartPlayerRun(int64 PlayerId) {}
 

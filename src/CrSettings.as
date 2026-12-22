@@ -16,7 +16,7 @@
 
 const FString CR_SET_SLOT = "CoopRunSettings";
 const int CR_SET_VERSION = 1;
-const int CR_SET_ROWS = 7;          // rows on the settings page
+const int CR_SET_ROWS = 9;          // rows on the settings page
 
 // ---- the saved settings ----------------------------------------------------------------------
 UCLASS()
@@ -36,6 +36,10 @@ class UCrSettingsSave : USaveGame
     bool bChatStandings = true;     // standings lines in chat (map lines + final ranking)
     UPROPERTY()
     int Countdown = 5;              // 0 = off, or 3 / 5 / 10 seconds of hold before GO
+    UPROPERTY()
+    bool bSharedSum = false;        // SHARED: a map's team time = false the longest player time, true all added up
+    UPROPERTY()
+    int LobbySize = 8;              // most players in a lobby we host: 8 (the game's own) / 12 / 16 / 24 / 32
 }
 
 // ---- the keys the mod's shortcuts can be set to ------------------------------------------------
@@ -235,6 +239,18 @@ class UCrSettingsPage : UUserWidget
         return Cfg.Countdown;
     }
 
+    bool CrSharedSum() { return Cfg != nullptr && Cfg.bSharedSum; }
+
+    int CrLobbySize()
+    {
+        if (Cfg == nullptr)
+            return 8;
+        int L = Cfg.LobbySize;
+        if (L != 12 && L != 16 && L != 24 && L != 32)
+            return 8;
+        return L;
+    }
+
     // The F10 menu footer with the real key names (replaces the hard-coded "F10 close ...").
     FString CrMenuFooter()
     {
@@ -385,8 +401,25 @@ class UCrSettingsPage : UUserWidget
                 Cfg.Countdown = 0;
         }
         else if (Sel == 5)
-            CrDefaults();
+        {
+            // 8 / 12 / 16 / 24 / 32 (default 8)
+            int L = CrLobbySize();
+            if (L == 8)
+                Cfg.LobbySize = 12;
+            else if (L == 12)
+                Cfg.LobbySize = 16;
+            else if (L == 16)
+                Cfg.LobbySize = 24;
+            else if (L == 24)
+                Cfg.LobbySize = 32;
+            else
+                Cfg.LobbySize = 8;
+        }
         else if (Sel == 6)
+            Cfg.bSharedSum = !Cfg.bSharedSum;
+        else if (Sel == 7)
+            CrDefaults();
+        else if (Sel == 8)
         {
             CrClose();
             return;
@@ -406,6 +439,8 @@ class UCrSettingsPage : UUserWidget
         Cfg.BoardSize = 0;
         Cfg.bChatStandings = true;
         Cfg.Countdown = 5;
+        Cfg.LobbySize = 8;
+        Cfg.bSharedSum = false;
         Notice = "Defaults restored";
         NoticeAt = Gameplay::GetRealTimeSeconds() + 3.0;
     }
@@ -525,8 +560,12 @@ class UCrSettingsPage : UUserWidget
         CrRow(2, "BOARD SIZE", CrBoardSize() == 1 ? "compact" : "large", false);
         CrRow(3, "CHAT STANDINGS", CrChatStandings() ? "on" : "off", false);
         CrRow(4, "COUNTDOWN", Countdown, false);
-        CrRow(5, "RESET TO DEFAULTS", "", false);
-        CrRow(6, "BACK", "", false);
+        int L = CrLobbySize();
+        FString Lobby = L == 8 ? "8 players (the game's own)" : f"{L} players";
+        CrRow(5, "LOBBY SIZE", Lobby, false);
+        CrRow(6, "SHARED TIME", CrSharedSum() ? "all players added up" : "longest player time", false);
+        CrRow(7, "RESET TO DEFAULTS", "", false);
+        CrRow(8, "BACK", "", false);
         if (Hover != nullptr)
         {
             Cast<UCanvasPanelSlot>(Hover.Slot).SetPosition(FVector2D(8, 46 + Sel * 26));
@@ -550,7 +589,7 @@ class UCrSettingsPage : UUserWidget
         if (Sc <= 0.01)
             Sc = 1.0;
         float64 W = 540.0;
-        float64 H = 268.0;
+        float64 H = 320.0;
         float64 X = (VS.X / Sc - W) * 0.5;
         float64 Y = (VS.Y / Sc - H) * 0.5;
         Root = Cast<UCanvasPanel>(ConstructWidget(TSubclassOf<UWidget>(UCanvasPanel::StaticClass())));

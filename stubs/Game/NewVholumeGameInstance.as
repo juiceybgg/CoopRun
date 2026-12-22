@@ -65,8 +65,28 @@ class UNewVholumeGameInstance : UVholumeGameInstance
     UFUNCTION()
     void ResetCampaignRun() {}
 
+    UFUNCTION(BlueprintPure)
+    bool IsInputViewerVisible() const { return false; }
+
     // Lobby (host): the name shown in the lobby browser.
     UFUNCTION()
     void SetLobbyDisplayName(FString NewName) {}
+
+    // Lobby (host): the most players the game lets in (8 by default). Read when a lobby is created, when the
+    // lobby list entry is written and when the host turns away a player with "Lobby is full".
+    UPROPERTY()
+    int maxPlayerCount;
+
+    // True while this player hosts a lobby.
+    UPROPERTY()
+    bool IsHostingGame;
+
+    // The lobby this player is in.
+    UPROPERTY()
+    FSIK_SteamId CurrentVholumeLobbyId;
+
+    // Lobby (host): writes the player count and the size to the lobby list entry.
+    UFUNCTION()
+    void PublishLobbyPlayerCount(int CurrentPlayers) {}
 
 }
